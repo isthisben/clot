@@ -126,7 +126,40 @@ def late_collision(portal, folder):
     return line
 
 
-CASES = [private_files, late_collision]
+def overlapping_requests(portal, folder):
+    """A second record_demo is refused at once, and the first still gets its reply."""
+    s = Server(folder); began = time.time()
+    s.send("1", "record_demo", {"window_id": s.pick(), "duration": 2, "fps": FPS, "out": "first.mp4"}); time.sleep(.4)
+    s.send('"second"', "record_demo", {"window_id": portal.node, "out": "second.mp4"})
+    second = s.reply('"second"', 1); early = time.time() - began
+    first = s.reply("1", 6)
+    r = s("start_recording", window_id=s.pick(), fps=FPS, out="third.mp4"); assert "error" not in r, r
+    s.send("4", "record_demo", {"window_id": portal.node}); fourth = s.reply("4", 1); third = s("stop_recording"); s.close()
+    line = f"second: {second} after {early:.1f} s; first: {first and first.get('frames')} frames; during start_recording: {fourth}"
+    assert second and "already active" in second["error"] and fourth and "already active" in fourth["error"], line
+    assert first and first["frames"] == 2 * FPS and first["path"].endswith("first.mp4") and third["path"].endswith("third.mp4"), line
+    return line
+
+
+def cancelled_requests(portal, folder):
+    """A cancel matches its request by JSON value, and nothing else."""
+    s, seen, wrong = Server(folder), [], []
+    for sent, cancel, same in [('"take"', '"take"', True), (r'"caf\u00e9"', '"café"', True), (r'"a\/b"', '"a/b"', True), ("7", "7.0", True), ("120", "1.2e2", True),
+                               ("7", '"7"', False), ('"a"', '"b"', False), ("9007199254740993", "9007199254740992", False),
+                               ("0", "false", False), ("0", "null", False), ("0", "[]", False), ("1e2147483649", "1e2147483650", False)]:
+        s.send(sent, "record_demo", {"window_id": s.pick(), "fps": FPS, "duration": 1}); time.sleep(.3)
+        s.write('{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%s}}' % cancel)
+        reply = s.reply(sent, .3 if same else 5); frames = s("stop_recording").get("frames") if reply is None else reply.get("frames")
+        # Stopped: no reply, and a short take. Untouched: the reply, with the whole take.
+        got = "stopped" if reply is None and frames and frames < .8 * FPS else "finished" if reply and frames == FPS else f"{reply}, {frames} frames"
+        seen.append(f"{sent} by {cancel}: {got}")
+        if got != ("stopped" if same else "finished"): wrong.append(seen[-1])
+    s.close()
+    assert not wrong, "wrong: " + "; ".join(wrong)
+    return "; ".join(seen)
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

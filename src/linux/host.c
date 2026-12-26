@@ -123,6 +123,33 @@ static void Free(Args *a) {
         g_free((char *)a->f[i].raw);
     }
 }
+// One text per JSON string or number, so equal values match however a client
+// spells them: "a/b" and "a\/b", or 7, 7.0 and 70e-1. Digits are kept whole,
+// because a double would confuse large neighbouring numbers. NULL for anything else.
+static char *Canonical(const char *p) {
+    p = Space(p);
+    if (*p == '"') {
+        g_autofree char *text = String(&p);
+        return text ? g_strconcat("\"", text, NULL) : NULL;
+    }
+    g_autoptr(GString) digits = g_string_new(NULL);
+    bool minus = *p == '-', point = false;
+    gint64 shift = 0, power = 0;
+    if (!g_ascii_isdigit(p[minus])) return NULL;
+    for (p += minus; g_ascii_isdigit(*p) || *p == '.'; p++) {
+        if (*p == '.') {
+            point = true;
+            continue;
+        }
+        if (digits->len || *p != '0') g_string_append_c(digits, *p);
+        shift -= point;
+    }
+    if (*p == 'e' || *p == 'E') power = g_ascii_strtoll(p + 1, NULL, 10);
+    if (power > G_MAXINT32 || power < G_MININT32) return NULL;
+    shift += power;
+    for (; digits->len && digits->str[digits->len - 1] == '0'; shift++) g_string_truncate(digits, digits->len - 1);
+    return digits->len ? g_strdup_printf("%s%se%" G_GINT64_FORMAT, minus ? "-" : "", digits->str, shift) : g_strdup("0");
+}
 static Field *Get(Args *a, const char *key) {
     for (int i = 0; i < a->n; i++)
         if (!strcmp(a->f[i].key, key)) return &a->f[i];
@@ -597,9 +624,11 @@ static char *Command(const char *op, Args *a, const char *id) {
         Cue(active, x->number, y->number, *op == 'c');
         return g_strdup_printf("{\"clicks\":%ld}", active->clicks);
     }
-    bool oneShot = !strcmp(op, "record_demo");
+    // Only a call that started a take waits for its end. One refused because
+    // another take is running gets its answer now and leaves that take alone.
+    bool oneShot = !strcmp(op, "record_demo"), busy = active || pendingID;
     char *answer = Start(a, true, oneShot);
-    if (oneShot && active) {
+    if (oneShot && active && !busy) {
         g_free(answer);
         pendingID = g_strdup(id);
         return NULL;
@@ -752,7 +781,9 @@ uint64_t clot_read(void *dst, size_t cap) {
     return cap;
 }
 uint64_t clot_cancel(const void *request, size_t size) {
-    if (pendingID && strlen(pendingID) == size && !memcmp(pendingID, request, size)) {
+    if (!pendingID) return 0;
+    g_autofree char *raw = g_strndup(request, size), *given = Canonical(raw), *expected = Canonical(pendingID);
+    if (given && expected ? !strcmp(given, expected) : !strcmp(raw, pendingID)) {
         g_clear_pointer(&pendingID, g_free);
         g_free(Stop());
     }

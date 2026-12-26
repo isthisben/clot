@@ -119,7 +119,10 @@ priv fn rpc(line: str) -> str needs { Native } {
     let .Some(token) = (req.get_field("id") ?? .None) else {
         if method == "notifications/cancelled" {
             let p = req.field("params") ?? req
-            if (p.get_field("requestId") ?? .None) is .Some(job) { Native.cancel(raw_json(job)) }
+            if (p.get_field("requestId") ?? .None) is .Some(job) {
+                let kind = job.kind() ?? .Null
+                if kind is .Number || kind is .Str { Native.cancel(raw_json(job)) }
+            }
         }
         return ""
     }
