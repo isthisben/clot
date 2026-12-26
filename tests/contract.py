@@ -216,7 +216,21 @@ def permission_is_opt_in(portal, folder):
     return line()
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in]
+def no_demo_is_offered(portal, folder):
+    """The catalog and the help text only offer what Linux accepts."""
+    s = Server(folder); s.write('{"jsonrpc":"2.0","id":"list","method":"tools/list"}')
+    with s.news: s.news.wait_for(lambda: '"list"' in s.replies, 5)
+    text = json.dumps(s.replies.pop('"list"')[0]["result"]); tools = {t["name"]: t for t in json.loads(text)["tools"]}
+    refused = s("record_demo").get("error"); s.close()
+    needs = {n: tools[n]["inputSchema"].get("required") for n in ("start_recording", "record_demo")}
+    helped = [l.strip() for l in subprocess.run([CLOT, "--help"], capture_output=True, text=True).stdout.splitlines() if "clot demo" in l]
+    line = f"demo option: {'demo' in tools['start_recording']['inputSchema']['properties']}, AppKit mentioned: {'AppKit' in text}, required: {needs}, help: {helped}"
+    assert len(tools) == 6 and "AppKit" not in text and "demo=true" not in text and "demo" not in tools["start_recording"]["inputSchema"]["properties"], line
+    assert all(v == ["window_id"] for v in needs.values()) and refused and all("macOS" in l for l in helped), line
+    return line
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in, no_demo_is_offered]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

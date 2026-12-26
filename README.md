@@ -85,7 +85,7 @@ on a machine without a GPU. KDE offers the same portal, but nobody has tried it 
 - A choice lasts for one take. Only `--remember` asks the desktop to keep the permission,
   for `--again` to use. Both also work with `clot mcp`.
 - System sound is everything on the default output, not one app.
-- The built-in demo app is macOS only.
+- The built-in demo app is macOS only, so `record_demo` needs a `window_id`.
 - The binary links to the system's FFmpeg 6 libraries, so build on the release you use.
 
 ### Real clicks
@@ -242,7 +242,7 @@ For [Cursor](https://cursor.com/docs/context/mcp), put this entry in
 ```
 
 Try asking your agent to **call `record_demo` and return the local MP4 path**.
-With no arguments this runs the built-in demo . To record your own UI, use
+With no arguments this runs the built-in demo on macOS. To record your own UI, use
 `list_windows` with `{"pick":true}` and choose one window locally. That choice
 allows one take started within five minutes. An unscoped server never returns
 a full desktop inventory.
@@ -262,7 +262,7 @@ clot mcp --allow-app com.example.MyApp
 | `move_cursor` | `{"x":0.65,"y":0.40}` | Moves the pointer in the movie only |
 | `click_cue` | `{"x":0.65,"y":0.40}` | Adds a click ring and focuses the camera |
 | `stop_recording` | `{}` | Drains, verifies and saves the take. Safe to retry. |
-| `record_demo` | `{"window_id":612,"duration":8}` | Timed take of an approved window, or the built-in demo if the ID is omitted |
+| `record_demo` | `{"window_id":612,"duration":8}` | Timed take of an approved window, or on macOS the built-in demo if the ID is omitted |
 
 The agent's UI driver performs the actual actions. External MCP recordings
 start with no pointer. Send a cue only for an action in the selected window.

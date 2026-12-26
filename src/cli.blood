@@ -4,12 +4,12 @@ priv fn usage() -> str {
     """
     clot   Native screen recording for humans and coding agents
 
-      clot windows                     List on-screen windows and IDs
+      clot windows                     macOS: list on-screen windows and IDs
       clot doctor                      Check permissions and hardware
       clot record                      Choose one window, then Ctrl-C to finish
-      clot record --window "Safari"    Match an app, a title or a window ID
+      clot record --window "Safari"    macOS: match an app, a title or a window ID
       clot record --display            Record the main display explicitly
-      clot demo                        Record the built-in ten-second demo
+      clot demo                        macOS: record the built-in ten-second demo
       clot mcp                         Serve MCP requests over stdio
 
     Recording options
@@ -28,8 +28,8 @@ priv fn usage() -> str {
       --json             Print a machine-readable result
 
     Server options
-      --allow-window ID  Permit one on-screen window for this session
-      --allow-app NAME   Permit one app by exact name or bundle identifier
+      --allow-window ID  macOS: permit one on-screen window for this session
+      --allow-app NAME   macOS: permit one app by exact name or bundle identifier
       --remember         Linux: save the windows chosen in this session
       --again            Linux: reuse the window saved with --remember
       --output-dir DIR   Save new files here, defaulting to the current directory
