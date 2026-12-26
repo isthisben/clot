@@ -19,6 +19,7 @@ struct Capture {
     double cx, cy, first, last, gap;
     struct spa_region region, whole, solid; // whole: the last picture measured, solid: its visible part
     long asked, frames, seen, inside; // cursor metadata: buffers carrying it, and with the pointer over the source
+    double ended; // when it failed
     char *failure;
     uint64_t mods[4][64];
     int nmods[4];
@@ -70,6 +71,7 @@ static void StateChanged(void *data, enum pw_stream_state old, enum pw_stream_st
     if (state == PW_STREAM_STATE_ERROR && !c->failure) c->failure = g_strdup_printf("PipeWire: %s", error ?: "stream error");
     if (state == PW_STREAM_STATE_UNCONNECTED && old == PW_STREAM_STATE_STREAMING && !c->failure)
         c->failure = g_strdup("The selected source closed or stopped sharing.");
+    if (c->failure && !c->ended) c->ended = Now();
 }
 
 static void ParamChanged(void *data, uint32_t id, const struct spa_pod *param) {
@@ -274,6 +276,12 @@ char *CaptureFailure(Capture *c) {
     char *why = g_strdup(c->failure);
     pw_thread_loop_unlock(c->loop);
     return why ?: c->grant->closed ? why ?: g_strdup("Sharing was stopped from the desktop.") : NULL;
+}
+double CaptureEnded(Capture *c) {
+    pw_thread_loop_lock(c->loop);
+    double ended = c->ended, closed = c->grant->closed;
+    pw_thread_loop_unlock(c->loop);
+    return ended && closed ? fmin(ended, closed) : ended + closed;
 }
 void CaptureClose(Capture *c) {
     if (!c) return;

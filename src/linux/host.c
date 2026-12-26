@@ -206,7 +206,7 @@ typedef struct {
     Movie *movie;
     Audio *audio;
     Input *input;
-    double requested, start, lastCheck, clickTime, zoomTime, restTime, restX, restY, lateBy;
+    double requested, start, clickTime, zoomTime, restTime, restX, restY, lateBy;
     double aimX, aimY, focusX, focusY;
     long drawn, submitted, limit, clicks, visible, fresh, late, zooms;
     Spring zoom, panX, panY, mouseX, mouseY;
@@ -302,18 +302,20 @@ static void Tick(Recorder *r) {
     if (r->done) return;
     MovieStats *m = MovieInfo(r->movie);
     double now = Now(), elapsed = now - r->start, dt = 1.0 / r->s.fps, t = r->drawn * dt;
-    if (r->limit && r->drawn >= r->limit) {
-        r->done = elapsed >= r->limit * dt;
+    bool drawn = r->limit && r->drawn >= r->limit; // only the last frame's time is left
+    if (drawn && elapsed >= t) {
+        r->done = true;
         return;
     }
-    if (elapsed < t) return;
+    // Look every time, not once a frame: at 1 fps that would record a second of sound after sharing ended.
+    if ((r->failure = CaptureFailure(r->capture))) {
+        r->done = true;
+        return;
+    }
+    if (drawn || elapsed < t) return;
     if (elapsed - t > dt) r->late++;
     r->lateBy = fmax(r->lateBy, elapsed - t);
     if (elapsed - t > 1.5) r->failure = g_strdup("Cannot maintain the requested rate. Try a lower resolution or frame rate.");
-    if (!r->failure && now - r->lastCheck > .1) {
-        r->lastCheck = now;
-        r->failure = CaptureFailure(r->capture);
-    }
     if (r->failure) {
         r->done = true;
         return;
@@ -366,6 +368,7 @@ static char *Begin(Recorder *r) {
         if (!r->look.width) Pump(.01);
     }
     if (!why && !r->look.width) why = g_strdup("Could not read the shared picture.");
+    if (!why) why = CaptureFailure(r->capture); // sharing may have ended already
     if (why) {
         char *answer = Problem(why);
         g_free(why);
@@ -377,7 +380,7 @@ static char *Begin(Recorder *r) {
     r->aimX = r->aimY = r->focusX = r->focusY = r->restX = r->restY = -1;
     r->zoom.value = 1;
     r->clickTime = r->zoomTime = -100;
-    r->start = r->lastCheck = r->restTime = Now();
+    r->start = r->restTime = Now();
     if (r->audio) AudioStart(r->audio, r->start);
     g_autofree char *uuid = g_uuid_string_random();
     g_strlcpy(r->id, uuid, sizeof r->id);
@@ -401,7 +404,9 @@ static char *Begin(Recorder *r) {
 static const char *const AudioNames[] = {"none", "system", "mic", "both", NULL};
 
 static char *End(Recorder *r) {
-    double stopped = Now(), first, last, gap;
+    // The take ends when the source does, however much later that is noticed.
+    Pump(0);
+    double ended = CaptureEnded(r->capture), stopped = ended ? Clamp(ended, r->start, Now()) : Now(), first, last, gap;
     r->done = true;
     const char *input = Pointer(r), *share = CapturePath(r->capture);
     long frames = CaptureFrames(r->capture, &first, &last, &gap);

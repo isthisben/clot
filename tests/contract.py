@@ -50,13 +50,18 @@ class Portal:
         request = f"{PATH}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
         results = {}
         if method == "CreateSession": results = {"session_handle": GLib.Variant("s", f"{PATH}/session/s{self.count}")}
-        if method == "SelectSources": self.asked.append(options)
+        if method == "SelectSources": self.asked.append(options); self.session = sender, args.unpack()[0]
         if method == "Start":
             stream = (self.node, {"size": GLib.Variant("(ii)", (640, 400)), "source_type": GLib.Variant("u", 2)})
             results = {"streams": GLib.Variant("a(ua{sv})", [stream])}
             if self.saves and self.asked[-1].get("persist_mode"): results["restore_token"] = GLib.Variant("s", f"token-{self.count}")
         reply.return_value(GLib.Variant("(o)", (request,)))
         bus.emit_signal(sender, request, "org.freedesktop.portal.Request", "Response", GLib.Variant("(ua{sv})", (0, results)))
+
+
+    def end_sharing(self):
+        """What the desktop does when its own "stop sharing" button is pressed."""
+        self.bus.emit_signal(*self.session, "org.freedesktop.portal.Session", "Closed", GLib.Variant("(a{sv})", ({},))); self.bus.flush_sync()
 
 
 class Server:
@@ -183,6 +188,30 @@ def sound_at_low_rates(portal, folder):
     return line
 
 
+def sound_ends_with_sharing(portal, folder):
+    """Ending sharing from the desktop ends the take and its sound there and then, even between slow frames."""
+    seen, wrong = [], []
+    for name, tool, args, wait in (("early", "start_recording", {}, .2), ("later", "start_recording", {}, 1.6), ("last frame", "record_demo", {"duration": 1}, .4)):
+        s = Server(folder); out = name.replace(" ", "-") + ".mp4"
+        s.send("1", tool, {"window_id": s.pick(), "fps": 1, "audio": "system", "out": out, **args})
+        if tool == "start_recording": assert "error" not in s.reply("1")
+        else:
+            for _ in range(1000):
+                if any(f.startswith(".clot") for f in os.listdir(folder)): break
+                time.sleep(.005)
+            time.sleep(.3)  # until the first frame
+        began = time.time(); time.sleep(wait); portal.end_sharing(); closed = time.time() - began
+        r = s.reply("1", 5) if tool == "record_demo" else (time.sleep(.6), s("stop_recording"))[1]
+        s.close(); assert "error" not in r, r
+        loud = loudness(r["path"], 480); end = (max((i for i, v in enumerate(loud) if v), default=-1) + 1) / 100
+        seen.append(f"{name}: sharing ended {r['record_s'] if tool == 'record_demo' else closed:.2f} s in, last sound at {end:.2f} s of {r['duration_s']:.0f} s, {r.get('warning')}")
+        if tool == "record_demo": ok = abs(end - r["record_s"]) <= .04 and r["record_s"] < .95  # the start is not known to the client
+        else: ok = abs(end - closed) <= .06 and abs(r["record_s"] - closed) < .06
+        if not ok or "stopped from the desktop" not in r.get("warning", ""): wrong.append(f"{seen[-1]} (record_s {r['record_s']})")
+    assert not wrong, "; ".join(wrong)
+    return "; ".join(seen)
+
+
 def permission_is_opt_in(portal, folder):
     """Only --remember saves a permission, and only --again uses it."""
     token = os.environ["XDG_STATE_HOME"] + "/clot/window.token"; seen = []
@@ -248,7 +277,7 @@ def pointer_stays_out(portal, folder):
     return "; ".join(seen)
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, sound_ends_with_sharing, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

@@ -82,5 +82,10 @@ try:
     hand.to(r[0] + r[2] * .5, r[1] + r[3] * .5); shot("4-pointer-over-window")  # the desktop shows it, the take must not
     bare = json.loads(subprocess.run([CLOT, "record", "--again", "--no-pointer", "--fps", str(FPS), "--duration", "2", "--json", "--out", f"{OUT}/no-pointer.mp4"], capture_output=True, text=True, timeout=60).stdout)
     print("no pointer", bare.get("error") or bare["pointer_frames"], flush=True); assert bare.get("frames") == 2 * FPS and bare["pointer_frames"] == 0
+    # GNOME's own stop button, halfway through a frame that lasts a second.
+    slow = subprocess.Popen([CLOT, "record", "--again", "--fps", "1", "--json", "--out", f"{OUT}/stopped.mp4"], stdout=subprocess.PIPE, text=True)
+    wait("slow take", lambda: any(f.startswith(".clot") for f in os.listdir(OUT))); time.sleep(3)
+    pressed = time.time(); js("Main.panel.statusArea.screenSharing._stopSharing()"); cut = json.loads(slow.communicate(timeout=20)[0]); late = time.time() - pressed - cut["finalize_s"]
+    print(f"sharing stopped: {cut.get('warning')} record_s {cut['record_s']}, ended {late:.2f} s after the button", flush=True); assert cut.get("warning") and late < .3
 finally:
     for p in reversed(started): p.terminate()

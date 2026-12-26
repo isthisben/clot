@@ -29,11 +29,13 @@ typedef struct {
 // portal.c: the desktop's own picker is the only way in.
 typedef struct {
     char *session;
-    guint closedSignal;
+    guint closedSignal, closedFilter;
+    struct Arrival *arrival;
     int fd; // PipeWire remote, or -1 for the default one (tests)
     uint32_t node;
     int width, height;
-    bool monitor, closed;
+    bool monitor;
+    double closed; // when the desktop ended sharing, or 0
 } Grant;
 typedef struct { bool screencast; unsigned version, cursors, sources; } PortalInfo;
 enum { PickDisplay = 1, PickAgain = 2, PickRemember = 4, PickNoPointer = 8 }; // a saved source, or saving one, is only ever asked for by name
@@ -76,6 +78,7 @@ Look CaptureTake(Capture *c);
 long CaptureFrames(Capture *c, double *first, double *last, double *gap);
 const char *CapturePath(Capture *c); // "dmabuf" or "shm"
 char *CaptureFailure(Capture *c);
+double CaptureEnded(Capture *c); // when the source went away, or 0
 void CaptureClose(Capture *c);
 
 // audio.c

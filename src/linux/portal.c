@@ -90,8 +90,23 @@ static char *TokenPath(bool display) {
     return g_build_filename(dir, display ? "display.token" : "window.token", NULL);
 }
 
+// A slow frame can keep the main loop busy, so note the time on the D-Bus
+// thread, as the message arrives. Closed() then acts on it from the main loop.
+struct Arrival { char *session; gint64 at; }; // shared with that thread, at is atomic
+static void FreeArrival(gpointer data) { g_free(((struct Arrival *)data)->session); }
+static void DropArrival(gpointer data) { g_atomic_rc_box_release_full(data, FreeArrival); }
+static GDBusMessage *Arrived(GDBusConnection *c, GDBusMessage *m, gboolean incoming, gpointer data) {
+    struct Arrival *a = data;
+    gint64 none = 0;
+    if (incoming && g_dbus_message_get_message_type(m) == G_DBUS_MESSAGE_TYPE_SIGNAL && !g_strcmp0(g_dbus_message_get_member(m), "Closed") &&
+        !g_strcmp0(g_dbus_message_get_path(m), a->session))
+        __atomic_compare_exchange_n(&a->at, &none, g_get_monotonic_time(), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return m;
+}
 static void Closed(GDBusConnection *c, const char *s, const char *p, const char *i, const char *n, GVariant *v, gpointer data) {
-    ((Grant *)data)->closed = true;
+    Grant *g = data;
+    gint64 at = __atomic_load_n(&g->arrival->at, __ATOMIC_SEQ_CST);
+    if (!g->closed) g->closed = at ? at / 1e6 : Now();
 }
 
 static bool Negotiate(Grant *g, unsigned how, char **error) {
@@ -129,6 +144,9 @@ static bool Negotiate(Grant *g, unsigned how, char **error) {
         *error = g_strdup("The portal returned no session.");
         return false;
     }
+    g->arrival = g_atomic_rc_box_new0(struct Arrival);
+    g->arrival->session = g_strdup(g->session);
+    g->closedFilter = g_dbus_connection_add_filter(Bus(), Arrived, g_atomic_rc_box_acquire(g->arrival), DropArrival);
     g->closedSignal = g_dbus_connection_signal_subscribe(Bus(), BUS, "org.freedesktop.portal.Session", "Closed", g->session, NULL, 0, Closed, g, NULL);
 
     g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
@@ -197,6 +215,8 @@ Grant *PortalPick(unsigned how, char **error) {
 void PortalRelease(Grant *g) {
     if (!g) return;
     if (g->closedSignal) g_dbus_connection_signal_unsubscribe(Bus(), g->closedSignal);
+    if (g->closedFilter) g_dbus_connection_remove_filter(Bus(), g->closedFilter);
+    if (g->arrival) DropArrival(g->arrival);
     if (g->session && !g->closed) {
         GVariant *r = g_dbus_connection_call_sync(Bus(), BUS, g->session, "org.freedesktop.portal.Session", "Close", NULL, NULL, 0, 1000, NULL, NULL);
         if (r) g_variant_unref(r);
