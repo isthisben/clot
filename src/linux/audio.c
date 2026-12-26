@@ -19,7 +19,7 @@ struct Audio {
     struct pw_core *core;
     Source source[2];
     double start;
-    int64_t read;
+    int64_t read, stop;
     unsigned mode;
 };
 
@@ -37,7 +37,7 @@ static void Process(void *data) {
         if (!s->placed || llabs(due - s->at) > AudioRate / 10) s->at = due;
         s->placed = true;
         for (int i = 0; i < n; i++, s->at++) {
-            if (s->at < a->read || s->at >= a->read + Ring) continue;
+            if (s->at < a->read || s->at >= a->read + Ring || s->at >= a->stop) continue;
             int64_t k = s->at % Ring;
             s->data[2 * k] = in[2 * i];
             s->data[2 * k + 1] = in[2 * i + 1];
@@ -51,6 +51,7 @@ static const struct pw_stream_events Events = {PW_VERSION_STREAM_EVENTS, .proces
 Audio *AudioOpen(unsigned mode, char **error) {
     Audio *a = g_new0(Audio, 1);
     a->mode = mode;
+    a->stop = INT64_MAX;
     a->loop = pw_thread_loop_new("clot-audio", NULL);
     a->context = pw_context_new(pw_thread_loop_get_loop(a->loop), NULL, 0);
     pw_thread_loop_start(a->loop);
@@ -91,6 +92,11 @@ void AudioStart(Audio *a, double start) {
     a->start = start;
     pw_thread_loop_unlock(a->loop);
 }
+void AudioStop(Audio *a, double seconds) {
+    pw_thread_loop_lock(a->loop);
+    a->stop = llround(seconds * AudioRate);
+    pw_thread_loop_unlock(a->loop);
+}
 void AudioMix(Audio *a, float *left, float *right, int frames) {
     pw_thread_loop_lock(a->loop);
     bool both = a->mode == (AudioSystem | AudioMic);
@@ -99,8 +105,10 @@ void AudioMix(Audio *a, float *left, float *right, int frames) {
         for (int s = 0; s < 2; s++) {
             if (!a->source[s].data) continue;
             float *p = &a->source[s].data[2 * (a->read % Ring)];
-            v[0] += p[0];
-            v[1] += p[1];
+            if (a->read < a->stop) { // sound can already be queued past the stop
+                v[0] += p[0];
+                v[1] += p[1];
+            }
             p[0] = p[1] = 0;
         }
         float gain = both ? .7f : 1;

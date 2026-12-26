@@ -81,6 +81,7 @@ void CaptureClose(Capture *c);
 typedef struct Audio Audio;
 Audio *AudioOpen(unsigned mode, char **error);
 void AudioStart(Audio *a, double start);
+void AudioStop(Audio *a, double seconds); // later sound is dropped
 void AudioMix(Audio *a, float *left, float *right, int frames); // always fills
 void AudioCounts(Audio *a, long *system, long *mic);
 void AudioClose(Audio *a);
@@ -96,7 +97,7 @@ typedef struct Movie Movie;
 Movie *MovieOpen(const Settings *s, const char *vendor, Audio *audio);
 MovieStats *MovieInfo(Movie *m);
 bool MovieVideo(Movie *m, const uint8_t *nv12);
-bool MovieAudio(Movie *m, long untilFrame);
+bool MovieAudio(Movie *m, double seconds);
 bool MovieFinish(Movie *m, char **path, bool *recovered);
 void MovieDiscard(Movie *m);
 const char *MovieProbe(bool hevc, const char *vendor, bool *hardware);

@@ -260,9 +260,9 @@ bool MovieVideo(Movie *m, const uint8_t *nv12) {
     return ok;
 }
 
-// Encode sound up to the start of the given video frame.
-bool MovieAudio(Movie *m, long untilFrame) {
-    int64_t end = (int64_t)untilFrame * AudioRate / m->fps;
+// Encode sound up to this moment of the movie.
+bool MovieAudio(Movie *m, double seconds) {
+    int64_t end = llround(seconds * AudioRate);
     while (m->sound && !m->stats.failure[0] && m->audioAt + m->samples->nb_samples <= end) {
         av_frame_make_writable(m->samples);
         AudioMix(m->audio, (float *)m->samples->data[0], (float *)m->samples->data[1], m->samples->nb_samples);

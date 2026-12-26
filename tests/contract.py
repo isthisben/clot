@@ -159,7 +159,31 @@ def cancelled_requests(portal, folder):
     return "; ".join(seen)
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests]
+def loudness(path, n=2400):
+    """Whether the steady tone can be heard in each block of n samples."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-ac", "1", "-ar", "48000", "-"], capture_output=True, check=True).stdout
+    loud = []
+    for i in range(0, len(raw) // 2 - n + 1, n):
+        block = struct.unpack_from(f"<{n}h", raw, i * 2); loud.append(math.sqrt(sum(v * v for v in block) / n) > 1000)
+    return loud
+
+
+def sound_at_low_rates(portal, folder):
+    """A steady tone stays whole at every frame rate, and ends when the take does."""
+    kept = {}
+    for fps in (1, 2, 3, 5, 10, FPS):
+        r, _ = record(folder, f"fps-{fps}", "--fps", str(fps), "--audio", "system", seconds=5); assert "error" not in r, r
+        loud = loudness(r["path"])[5:]  # the first quarter second is the sound stream starting
+        assert len(loud) > 90, len(loud); kept[fps] = round(100 * sum(loud) / len(loud))
+    s = Server(folder); r = s("start_recording", window_id=s.pick(), fps=1, audio="system", out="stopped.mp4"); assert "error" not in r, r
+    time.sleep(2.3); r = s("stop_recording"); s.close(); stopped = r["record_s"]
+    loud = loudness(r["path"], 480); end = (max(i for i, v in enumerate(loud) if v) + 1) / 100
+    line = f"tone kept: {', '.join(f'{k} fps {v}%' for k, v in kept.items())}; stopped at {stopped:.2f} s of a {r['duration_s']:.0f} s movie, last sound at {end:.2f} s"
+    assert min(kept.values()) == 100 and abs(end - stopped) <= .04, line  # AAC smears an edge by about 20 ms
+    return line
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

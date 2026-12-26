@@ -343,8 +343,9 @@ static void Tick(Recorder *r) {
         r->submitted++;
     }
     RenderDone(r->renderer);
-    // Leave sound a quarter second to arrive before mixing it.
-    MovieAudio(r->movie, r->drawn - r->s.fps / 4);
+    // Leave sound a quarter second to arrive before mixing it. A drawn frame
+    // can stand for up to a second still to come at 1 fps, so go by the clock too.
+    MovieAudio(r->movie, fmin(elapsed, (double)r->drawn / r->s.fps) - .25);
     if (m->failure[0]) r->done = true;
 }
 
@@ -404,11 +405,16 @@ static char *End(Recorder *r) {
     r->done = true;
     const char *input = Pointer(r), *share = CapturePath(r->capture);
     long frames = CaptureFrames(r->capture, &first, &last, &gap);
-    if (r->audio) Pump(.25);
+    double length = (double)r->drawn / r->s.fps;
+    if (r->audio) {
+        // The last frame may outlast the take. Fill that part with silence, not with what is heard after stopping.
+        AudioStop(r->audio, fmin(stopped - r->start, length));
+        Pump(.25);
+    }
     const uint8_t *ready = RenderDrain(r->renderer);
     if (ready) MovieVideo(r->movie, ready);
     RenderDone(r->renderer);
-    MovieAudio(r->movie, r->drawn);
+    MovieAudio(r->movie, length);
     long system = 0, mic = 0;
     if (r->audio) AudioCounts(r->audio, &system, &mic);
     Release(r);
