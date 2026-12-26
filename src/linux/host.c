@@ -222,7 +222,7 @@ static char *slot;
 static size_t slotSize;
 static Grant *approved;      // a picked window waiting for its one take
 static double expires;
-static bool reuse;           // clot mcp --again
+static bool reuse, remember; // clot mcp --again, --remember
 
 static uint64_t Hand(char *text) {
     g_free(slot);
@@ -548,7 +548,7 @@ static char *Start(Args *a, bool server, bool oneShot) {
     if (audio < 0) return Problem("Audio must be none, system, mic or both.");
     if (Get(a, "demo") || (oneShot && !wid)) return Problem(NoDemo);
     if (!server && Get(a, "window"))
-        return Problem("Wayland does not let apps look up windows by name. Run clot record and choose one, then clot record --again.");
+        return Problem("Wayland does not let apps look up windows by name. Run clot record and choose one. Add --remember to reuse it later with --again.");
     if (server && (!wid || wid->type != 'n')) return Problem("Choose exactly one approved window_id.");
     if (server && (!approved || Now() > expires || approved->closed || wid->number != approved->node))
         return Problem("Window unavailable or outside local scope. Use list_windows first.");
@@ -576,7 +576,7 @@ static char *Start(Args *a, bool server, bool oneShot) {
     if (server) approved = NULL; // a pick is good for one take
     else {
         char *why = NULL;
-        grant = PortalPick(s.display, True(a, "again"), &why);
+        grant = PortalPick((s.display ? PickDisplay : 0) | (True(a, "again") ? PickAgain : 0) | (True(a, "remember") ? PickRemember : 0), &why);
         if (!grant) {
             char *answer = Problem(why);
             g_free(why);
@@ -599,7 +599,7 @@ static char *List(Args *a) {
     if (pick || (reuse && !approved)) {
         char *why = NULL;
         PortalRelease(approved);
-        approved = PortalPick(false, reuse && !pick, &why);
+        approved = PortalPick(reuse && !pick ? PickAgain : remember ? PickRemember : 0, &why);
         if (!approved) {
             char *answer = Problem(why);
             g_free(why);
@@ -609,7 +609,7 @@ static char *List(Args *a) {
     }
     if (!approved)
         return g_strdup("{\"windows\":[],\"hint\":\"Call list_windows with pick=true so the user can choose a window, or start clot mcp --again to "
-                        "reuse the last approved one.\"}");
+                        "reuse one saved with --remember.\"}");
     return g_strdup_printf("{\"windows\":[{\"window_id\":%u,\"app\":\"Approved window\",\"title\":\"\",\"width\":%d,\"height\":%d}]}", approved->node,
                            approved->width, approved->height);
 }
@@ -711,8 +711,9 @@ uint8_t clot_cli(const void *name, size_t n, const void *bytes, size_t len) {
     if (!strcmp(op, "doctor")) return Doctor(json);
     if (!strcmp(op, "mcp")) {
         reuse = True(&a, "again");
+        remember = True(&a, "remember");
         if (Get(&a, "allow-app") || Get(&a, "allow-window"))
-            return fprintf(stderr, "clot: on Linux the desktop approves windows. Use clot mcp --again to reuse the last one.\n"), 1;
+            return fprintf(stderr, "clot: on Linux the desktop approves windows. Use --remember to save a choice and --again to reuse it.\n"), 1;
         return 0;
     }
     char *r;

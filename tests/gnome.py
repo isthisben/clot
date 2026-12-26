@@ -59,7 +59,7 @@ try:
     wait("test window", lambda: js("global.get_window_actors().some(a => a.meta_window.title == 'clot test window')") is True)
     print(subprocess.run([CLOT, "doctor"], capture_output=True, text=True).stdout, flush=True)
     hand = Input(); js("Main.overview.hide()"); time.sleep(1.5); shot("1-desktop")
-    take = subprocess.Popen([CLOT, "record", "--fps", str(FPS), "--duration", "6", "--json", "--out", f"{OUT}/gnome.mp4"], stdout=subprocess.PIPE, stderr=open(f"{OUT}/clot.log", "w"), text=True, env={**os.environ, "CLOT_DEBUG": "1"})
+    take = subprocess.Popen([CLOT, "record", "--remember", "--fps", str(FPS), "--duration", "6", "--json", "--out", f"{OUT}/gnome.mp4"], stdout=subprocess.PIPE, stderr=open(f"{OUT}/clot.log", "w"), text=True, env={**os.environ, "CLOT_DEBUG": "1"})
     dialog = "global.get_window_actors().map(a => a.meta_window).filter(w => w.title != 'clot test window').map(w => { let r = w.get_frame_rect(); return [r.x, r.y, r.width, r.height, w.title]; })"
     wait("sharing dialog", lambda: js(dialog)); time.sleep(2); print("dialog", js(dialog), flush=True); shot("2-dialog")
     x, y, w, h, _ = js(dialog)[0]

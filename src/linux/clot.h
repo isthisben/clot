@@ -36,7 +36,8 @@ typedef struct {
     bool monitor, closed, cursor;
 } Grant;
 typedef struct { bool screencast; unsigned version, cursors, sources; } PortalInfo;
-Grant *PortalPick(bool display, bool again, char **error);
+enum { PickDisplay = 1, PickAgain = 2, PickRemember = 4 }; // a saved source, or saving one, is only ever asked for by name
+Grant *PortalPick(unsigned how, char **error);
 void PortalRelease(Grant *g);
 PortalInfo PortalProbe(void);
 void Pump(double seconds);

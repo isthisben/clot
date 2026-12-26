@@ -1,4 +1,6 @@
 #include "clot.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <glib/gstdio.h>
 #include <unistd.h>
@@ -81,6 +83,7 @@ PortalInfo PortalProbe(void) {
 }
 
 // The restore token only lets clot reopen a source this user already approved.
+// It exists only after --remember.
 static char *TokenPath(bool display) {
     g_autofree char *dir = g_build_filename(g_get_user_state_dir(), "clot", NULL);
     g_mkdir_with_parents(dir, 0700);
@@ -91,7 +94,8 @@ static void Closed(GDBusConnection *c, const char *s, const char *p, const char 
     ((Grant *)data)->closed = true;
 }
 
-static bool Negotiate(Grant *g, bool display, bool again, char **error) {
+static bool Negotiate(Grant *g, unsigned how, char **error) {
+    bool display = how & PickDisplay, again = how & PickAgain, keep = how & (PickAgain | PickRemember);
     // Test hook: record a node on the user's own PipeWire remote, such as a generated pattern.
     const char *node = g_getenv("CLOT_TEST_NODE");
     if (node) {
@@ -106,8 +110,9 @@ static bool Negotiate(Grant *g, bool display, bool again, char **error) {
     g_autofree char *token = NULL;
     if (!*error && again) {
         g_file_get_contents(tokenPath, &token, NULL, NULL);
-        if (!token) *error = g_strdup("Nothing to reuse yet. Pick a source once without --again.");
+        if (!token || !*token) *error = g_strdup("Nothing saved to reuse. Choose a source once with --remember.");
     }
+    if (!*error && keep && info.version < 4) *error = g_strdup("This desktop cannot remember a source.");
     if (*error) return false;
 
     GVariantBuilder o;
@@ -128,7 +133,8 @@ static bool Negotiate(Grant *g, bool display, bool again, char **error) {
     // Metadata (4) keeps the pointer out of the picture, so clot can draw a smooth one.
     g->cursor = info.cursors & 4;
     if (info.cursors) g_variant_builder_add(&o, "{sv}", "cursor_mode", g_variant_new_uint32(g->cursor ? 4 : info.cursors & 2 ? 2 : 1));
-    if (info.version >= 4) {
+    // Without persist_mode the desktop forgets this permission when the take ends.
+    if (keep) {
         g_variant_builder_add(&o, "{sv}", "persist_mode", g_variant_new_uint32(2));
         if (token) g_variant_builder_add(&o, "{sv}", "restore_token", g_variant_new_string(token));
     }
@@ -139,8 +145,15 @@ static bool Negotiate(Grant *g, bool display, bool again, char **error) {
     g_autoptr(GVariant) started = Ask("Start", g->session, "", &o, 600, error);
     if (!started) return false;
     g_autofree char *fresh = NULL;
-    if (g_variant_lookup(started, "restore_token", "s", &fresh)) {
-        g_file_set_contents_full(tokenPath, fresh, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+    if (keep && !(g_variant_lookup(started, "restore_token", "s", &fresh) &&
+                  g_file_set_contents_full(tokenPath, fresh, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL))) {
+        // A token works once, and an old one could reopen another window. Empty the file if it cannot be removed.
+        if (g_unlink(tokenPath) && errno != ENOENT) {
+            int fd = open(tokenPath, O_WRONLY | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) fprintf(stderr, "clot: could not clear %s.\n", tokenPath);
+            else close(fd);
+        }
+        fprintf(stderr, "clot: this choice was not saved, so --again cannot reuse it.\n");
     }
     g_autoptr(GVariant) streams = g_variant_lookup_value(started, "streams", G_VARIANT_TYPE("a(ua{sv})"));
     if (!streams || !g_variant_n_children(streams)) {
@@ -171,10 +184,10 @@ static bool Negotiate(Grant *g, bool display, bool again, char **error) {
     return true;
 }
 
-Grant *PortalPick(bool display, bool again, char **error) {
+Grant *PortalPick(unsigned how, char **error) {
     Grant *g = g_new0(Grant, 1);
     g->fd = -1;
-    if (Negotiate(g, display, again, error)) return g;
+    if (Negotiate(g, how, error)) return g;
     PortalRelease(g);
     return NULL;
 }

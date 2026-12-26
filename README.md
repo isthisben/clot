@@ -54,7 +54,8 @@ sudo apt install clang lld pkg-config libglib2.0-dev libpipewire-0.3-dev \
 sh scripts/build-linux.sh
 dist/clot doctor
 dist/clot record          # choose a window in your desktop's own dialog, Ctrl-C to finish
-dist/clot record --again  # same window, no dialog
+dist/clot record --remember  # the same, and let clot reopen this window later
+dist/clot record --again     # that window, and no dialog while the permission holds
 claude mcp add --transport stdio clot -- "$PWD/dist/clot" mcp
 ```
 
@@ -80,7 +81,9 @@ on a machine without a GPU. KDE offers the same portal, but nobody has tried it 
 
 - Wayland does not let apps list windows or pick one by name. `clot windows`,
   `--window NAME`, `--allow-app` and `--allow-window` therefore do not work.
-  The desktop's sharing dialog replaces them, and `--again` reuses the last choice.
+  The desktop's sharing dialog replaces them.
+- A choice lasts for one take. Only `--remember` asks the desktop to keep the permission,
+  for `--again` to use. Both also work with `clot mcp`.
 - System sound is everything on the default output, not one app.
 - The built-in demo app is macOS only.
 - The binary links to the system's FFmpeg 6 libraries, so build on the release you use.
@@ -239,7 +242,7 @@ For [Cursor](https://cursor.com/docs/context/mcp), put this entry in
 ```
 
 Try asking your agent to **call `record_demo` and return the local MP4 path**.
-With no arguments this runs the built-in demo. To record your own UI, use
+With no arguments this runs the built-in demo . To record your own UI, use
 `list_windows` with `{"pick":true}` and choose one window locally. That choice
 allows one take started within five minutes. An unscoped server never returns
 a full desktop inventory.

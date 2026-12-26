@@ -183,7 +183,40 @@ def sound_at_low_rates(portal, folder):
     return line
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates]
+def permission_is_opt_in(portal, folder):
+    """Only --remember saves a permission, and only --again uses it."""
+    token = os.environ["XDG_STATE_HOME"] + "/clot/window.token"; seen = []
+    def saved(): return open(token).read() if os.path.exists(token) else None
+    def take(name, *flags):
+        portal.asked = []; r, err = record(folder, name, *flags)
+        ask = portal.asked[-1] if portal.asked else None
+        seen.append(f"{' '.join(flags) or 'plain'}: " + (r.get("error") or f"persist_mode {ask.get('persist_mode', 0)}, token {'saved' if saved() else 'none'}"))
+        return r, ask, err
+    line = lambda: "; ".join(seen)
+    r, ask, _ = take("1"); assert "error" not in r and not ask.get("persist_mode") and not saved(), line()
+    r, ask, _ = take("2", "--again"); assert "error" in r and ask is None, line()
+    r, ask, _ = take("3", "--remember"); first = saved(); assert ask["persist_mode"] == 2 and "restore_token" not in ask and first, line()
+    assert stat.S_IMODE(os.stat(token).st_mode) == 0o600
+    r, ask, _ = take("4"); assert not ask.get("persist_mode") and saved() == first, line()
+    r, ask, _ = take("5", "--again"); assert ask["restore_token"] == first and saved() and saved() != first, line()
+    r, ask, _ = take("display", "--display", "--remember"); assert os.path.exists(token.replace("window", "display")) and ask["types"] == 1, line()
+    portal.saves = False
+    r, ask, err = take("6", "--remember"); assert "error" not in r and not saved() and "not saved" in err, line()
+    portal.saves = True; take("7", "--remember"); assert saved(), line()
+    os.chmod(os.path.dirname(token), 0o500)  # the new choice cannot be written, and the old one must not come back
+    r, ask, err = take("8", "--remember"); os.chmod(os.path.dirname(token), 0o700); assert "error" not in r and not saved() and "not saved" in err, line()
+    r, ask, _ = take("9", "--again"); assert "error" in r and ask is None, line()
+    take("10", "--remember"); portal.saves = False
+    r, ask, err = take("11", "--again"); assert "error" not in r and not saved() and "not saved" in err, line()  # a token works once
+    portal.saves = True; take("12", "--remember")
+    for flags, pick, mode in (((), True, 0), (("--remember",), True, 2), (("--again",), False, 2), (("--again",), True, 0), (("--again", "--remember"), True, 2)):
+        portal.asked = []; before = saved(); s = Server(folder, *flags); r = s("list_windows", **({"pick": True} if pick else {})); s.close()
+        ask = portal.asked[-1]; got = ask.get("persist_mode", 0); seen.append(f"mcp {' '.join(flags) or 'plain'}{', pick' if pick else ''}: persist_mode {got}")
+        assert r["windows"] and got == mode and ask.get("restore_token") == (None if pick else before) and (saved() != before) == (mode == 2) and saved(), line()
+    return line()
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

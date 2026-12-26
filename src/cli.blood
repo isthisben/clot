@@ -22,14 +22,16 @@ priv fn usage() -> str {
       --blur x,y,w,h     Blur a normalized top-left region, repeat up to 8 times
       --out PATH         New .mp4 file in an existing directory
       --duration SEC     Stop automatically, including fractional seconds
-      --again            Linux: reuse the last approved source, no dialog
+      --remember         Linux: save this choice of source for --again
+      --again            Linux: reuse the source saved with --remember
       --no-pointer       Hide the pointer and disable click effects
       --json             Print a machine-readable result
 
     Server options
       --allow-window ID  Permit one on-screen window for this session
       --allow-app NAME   Permit one app by exact name or bundle identifier
-      --again            Linux: reuse the last approved window for this session
+      --remember         Linux: save the windows chosen in this session
+      --again            Linux: reuse the window saved with --remember
       --output-dir DIR   Save new files here, defaulting to the current directory
 
     """
@@ -56,7 +58,7 @@ priv fn parse(args: Vec<str>) -> str fails { Usage } {
         let flag = if token.starts_with("--audio=") || token == "--mic" { "--audio" } else { token.clone() }
         let ok = match flag {
             "--display" | "--window" | "--no-pointer" => record,
-            "--again" => record || server,
+            "--again" | "--remember" => record || server,
             "--duration" | "--fps" | "--theme" | "--res" | "--codec" | "--out" | "--audio" | "--blur" => movie,
             "--allow-app" | "--allow-window" | "--output-dir" => server,
             "--json" => !server,
@@ -93,7 +95,7 @@ priv fn parse(args: Vec<str>) -> str fails { Usage } {
                 fail Usage { why: "expected none, system, mic or both for --audio" }
             }
             body.push(std.json.encode(mode))
-        } else if flag == "--display" || flag == "--json" || flag == "--no-pointer" || flag == "--again" {
+        } else if flag == "--display" || flag == "--json" || flag == "--no-pointer" || flag == "--again" || flag == "--remember" {
             body.push("true")
         } else {
             if i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
@@ -122,6 +124,10 @@ priv fn parse(args: Vec<str>) -> str fails { Usage } {
     }
     if seen.contains("--window") && seen.contains("--again") {
         fail Usage { why: "choose either --window or --again" }
+    }
+    // A server can do both: reuse the saved window, then save a new pick.
+    if record && seen.contains("--again") && seen.contains("--remember") {
+        fail Usage { why: "choose either --again or --remember" }
     }
     if seen.contains("--allow-window") && seen.contains("--allow-app") {
         fail Usage { why: "choose either --allow-window or --allow-app" }
@@ -175,4 +181,11 @@ test "again reuses a source and never combines with a name" {
     assert (parse(["mcp", "--again"]) ?? "!") == "{\"again\":true}"
     assert (try parse(["record", "--again", "--window", "Safari"])).is_err()
     assert (try parse(["demo", "--again"])).is_err()
+}
+
+test "saving a source is its own choice" {
+    assert (parse(["record", "--remember"]) ?? "!") == "{\"remember\":true}"
+    assert (parse(["mcp", "--again", "--remember"]) ?? "!") == "{\"again\":true,\"remember\":true}"
+    assert (try parse(["record", "--again", "--remember"])).is_err()
+    assert (try parse(["demo", "--remember"])).is_err()
 }
