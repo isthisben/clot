@@ -113,6 +113,10 @@ static bool Negotiate(Grant *g, unsigned how, char **error) {
         if (!token || !*token) *error = g_strdup("Nothing saved to reuse. Choose a source once with --remember.");
     }
     if (!*error && keep && info.version < 4) *error = g_strdup("This desktop cannot remember a source.");
+    // Metadata (4) keeps the pointer out of the picture, so clot can draw a smooth one. Embedded (2) paints it
+    // into the picture, where it cannot be removed: good enough for a person's take, never for one without a pointer.
+    unsigned modes = info.cursors ?: 1, mode = how & PickNoPointer ? (modes & 1 ? 1 : modes & 4) : modes & 4 ? 4 : modes & 2 ? 2 : 1;
+    if (!*error && !mode) *error = g_strdup("This desktop always draws its pointer into the picture, so clot cannot hide it.");
     if (*error) return false;
 
     GVariantBuilder o;
@@ -130,9 +134,7 @@ static bool Negotiate(Grant *g, unsigned how, char **error) {
     g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&o, "{sv}", "types", g_variant_new_uint32(type));
     g_variant_builder_add(&o, "{sv}", "multiple", g_variant_new_boolean(FALSE));
-    // Metadata (4) keeps the pointer out of the picture, so clot can draw a smooth one.
-    g->cursor = info.cursors & 4;
-    if (info.cursors) g_variant_builder_add(&o, "{sv}", "cursor_mode", g_variant_new_uint32(g->cursor ? 4 : info.cursors & 2 ? 2 : 1));
+    if (info.cursors) g_variant_builder_add(&o, "{sv}", "cursor_mode", g_variant_new_uint32(mode));
     // Without persist_mode the desktop forgets this permission when the take ends.
     if (keep) {
         g_variant_builder_add(&o, "{sv}", "persist_mode", g_variant_new_uint32(2));

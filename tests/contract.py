@@ -230,7 +230,25 @@ def no_demo_is_offered(portal, folder):
     return line
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in, no_demo_is_offered]
+def pointer_stays_out(portal, folder):
+    """A take without a pointer never accepts a picture that has one painted in."""
+    names = {None: "none", HIDDEN: "hidden", EMBEDDED: "embedded", METADATA: "metadata"}; seen, wrong = [], []
+    def check(what, offered, error, expected):
+        got = names[portal.asked[-1].get("cursor_mode")] if portal.asked else "refused"
+        assert bool(error) == (got == "refused"), (what, offered, error)
+        seen.append(f"{what} offered {offered}: {got}")
+        if got != expected: wrong.append(f"{seen[-1]}, not {expected}")
+    for offered, person, nobody in ((HIDDEN | EMBEDDED | METADATA, "metadata", "hidden"), (EMBEDDED | METADATA, "metadata", "metadata"),
+                                    (HIDDEN | EMBEDDED, "embedded", "hidden"), (EMBEDDED, "embedded", "refused")):
+        portal.cursors = offered
+        portal.asked = []; r, _ = record(folder, f"person-{offered}", seconds=.2); check("person", offered, r.get("error"), person)
+        portal.asked = []; r, _ = record(folder, f"nobody-{offered}", "--no-pointer", seconds=.2); check("--no-pointer", offered, r.get("error"), nobody)
+        portal.asked = []; s = Server(folder); r = s("list_windows", pick=True); s.close(); check("agent", offered, r.get("error"), nobody)
+    assert not wrong, "; ".join(wrong)
+    return "; ".join(seen)
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []

@@ -33,10 +33,10 @@ typedef struct {
     int fd; // PipeWire remote, or -1 for the default one (tests)
     uint32_t node;
     int width, height;
-    bool monitor, closed, cursor;
+    bool monitor, closed;
 } Grant;
 typedef struct { bool screencast; unsigned version, cursors, sources; } PortalInfo;
-enum { PickDisplay = 1, PickAgain = 2, PickRemember = 4 }; // a saved source, or saving one, is only ever asked for by name
+enum { PickDisplay = 1, PickAgain = 2, PickRemember = 4, PickNoPointer = 8 }; // a saved source, or saving one, is only ever asked for by name
 Grant *PortalPick(unsigned how, char **error);
 void PortalRelease(Grant *g);
 PortalInfo PortalProbe(void);

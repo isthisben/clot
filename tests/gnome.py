@@ -79,5 +79,8 @@ try:
     assert result["source_width"] == r[2], f"shadow margin kept: {result['source_width']} for a window of {r[2]}"
     again = json.loads(subprocess.run([CLOT, "record", "--again", "--fps", str(FPS), "--duration", "2", "--json", "--out", f"{OUT}/again.mp4"], capture_output=True, text=True, timeout=60).stdout)
     print("again", again.get("error") or again["frames"], flush=True); assert again.get("frames") == 2 * FPS
+    hand.to(r[0] + r[2] * .5, r[1] + r[3] * .5); shot("4-pointer-over-window")  # the desktop shows it, the take must not
+    bare = json.loads(subprocess.run([CLOT, "record", "--again", "--no-pointer", "--fps", str(FPS), "--duration", "2", "--json", "--out", f"{OUT}/no-pointer.mp4"], capture_output=True, text=True, timeout=60).stdout)
+    print("no pointer", bare.get("error") or bare["pointer_frames"], flush=True); assert bare.get("frames") == 2 * FPS and bare["pointer_frames"] == 0
 finally:
     for p in reversed(started): p.terminate()

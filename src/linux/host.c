@@ -576,7 +576,7 @@ static char *Start(Args *a, bool server, bool oneShot) {
     if (server) approved = NULL; // a pick is good for one take
     else {
         char *why = NULL;
-        grant = PortalPick((s.display ? PickDisplay : 0) | (True(a, "again") ? PickAgain : 0) | (True(a, "remember") ? PickRemember : 0), &why);
+        grant = PortalPick((s.display ? PickDisplay : 0) | (True(a, "again") ? PickAgain : 0) | (True(a, "remember") ? PickRemember : 0) | (s.human ? 0 : PickNoPointer), &why);
         if (!grant) {
             char *answer = Problem(why);
             g_free(why);
@@ -599,7 +599,8 @@ static char *List(Args *a) {
     if (pick || (reuse && !approved)) {
         char *why = NULL;
         PortalRelease(approved);
-        approved = PortalPick(reuse && !pick ? PickAgain : remember ? PickRemember : 0, &why);
+        // An agent's take shows only the pointer it cues, never the real one.
+        approved = PortalPick(PickNoPointer | (reuse && !pick ? PickAgain : remember ? PickRemember : 0), &why);
         if (!approved) {
             char *answer = Problem(why);
             g_free(why);
