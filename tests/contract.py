@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""What clot promises on Linux, checked without a desktop: a stand-in screen
+sharing portal records every request, and PipeWire supplies a generated picture
+and a steady tone. Run it on a bus of its own, so it never meets a real portal:
+
+    dbus-run-session -- /usr/bin/python3 tests/contract.py [case ...]
+
+Needs python3-gi, GStreamer's PipeWire plugin, wireplumber and ffmpeg."""
+import json, os, socket, stat, struct, subprocess, sys, tempfile, threading, time, wave
+import math
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CLOT = os.path.abspath(os.environ.get("CLOT", f"{ROOT}/dist/clot"))
+NAME, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+HIDDEN, EMBEDDED, METADATA = 1, 2, 4
+FPS = int(os.environ.get("CLOT_FPS", 60))  # without a GPU, 60 is too much to ask
+XML = """<node><interface name="org.freedesktop.portal.ScreenCast">
+<method name="CreateSession"><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+<method name="SelectSources"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+<method name="Start"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+<method name="OpenPipeWireRemote"><arg type="o" direction="in"/><arg type="a{sv}" direction="in"/><arg type="h" direction="out"/></method>
+<property name="version" type="u" access="read"/><property name="AvailableCursorModes" type="u" access="read"/>
+<property name="AvailableSourceTypes" type="u" access="read"/></interface></node>"""
+
+
+class Portal:
+    """Approves everything and remembers what it was asked for."""
+    def __init__(self, node):
+        self.node, self.cursors, self.saves, self.asked, self.count = node, 7, True, [], 0
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        owned = self.bus.call_sync("org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner", GLib.Variant("(s)", (NAME,)), None, 0, 5000, None)
+        if owned.unpack()[0]: sys.exit("A real portal is on this bus. Use dbus-run-session.")
+        face = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+        self.bus.register_object(PATH, face, self.call, self.get, None)
+        Gio.bus_own_name_on_connection(self.bus, NAME, 0, None, None)
+        threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+    def get(self, bus, sender, path, face, name):
+        return GLib.Variant("u", {"version": 5, "AvailableCursorModes": self.cursors, "AvailableSourceTypes": 3}[name])
+
+    def call(self, bus, sender, path, face, method, args, reply):
+        if method == "OpenPipeWireRemote":
+            s = socket.socket(socket.AF_UNIX); s.connect(os.environ["XDG_RUNTIME_DIR"] + "/pipewire-0")
+            fds = Gio.UnixFDList.new(); fds.append(s.fileno())
+            return reply.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), fds)
+        options = args.unpack()[-1]; self.count += 1
+        request = f"{PATH}/request/{sender[1:].replace('.', '_')}/{options['handle_token']}"
+        results = {}
+        if method == "CreateSession": results = {"session_handle": GLib.Variant("s", f"{PATH}/session/s{self.count}")}
+        if method == "SelectSources": self.asked.append(options)
+        if method == "Start":
+            stream = (self.node, {"size": GLib.Variant("(ii)", (640, 400)), "source_type": GLib.Variant("u", 2)})
+            results = {"streams": GLib.Variant("a(ua{sv})", [stream])}
+            if self.saves and self.asked[-1].get("persist_mode"): results["restore_token"] = GLib.Variant("s", f"token-{self.count}")
+        reply.return_value(GLib.Variant("(o)", (request,)))
+        bus.emit_signal(sender, request, "org.freedesktop.portal.Request", "Response", GLib.Variant("(ua{sv})", (0, results)))
+
+
+class Server:
+    def __init__(self, folder, *flags):
+        self.p = subprocess.Popen([CLOT, "mcp", "--output-dir", folder, *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.replies, self.n, self.news = {}, 0, threading.Condition()
+        self.ear = threading.Thread(target=self.listen, daemon=True); self.ear.start()
+
+    def listen(self):
+        for line in self.p.stdout:
+            r = json.loads(line)
+            with self.news: self.replies.setdefault(json.dumps(r["id"]), []).append(r); self.news.notify_all()
+
+    def write(self, text): self.p.stdin.write(text + "\n"); self.p.stdin.flush()
+    def send(self, id, tool, args={}):
+        self.write('{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":%s}' % (id, json.dumps({"name": tool, "arguments": args})))
+    def reply(self, id, seconds=15):
+        """The one reply to an id, or None if none came."""
+        key = json.dumps(json.loads(id))
+        with self.news:
+            self.news.wait_for(lambda: key in self.replies, seconds)
+            found = self.replies.pop(key, [None])
+        assert len(found) == 1, found
+        return found[0] and found[0]["result"]["structuredContent"]
+    def __call__(self, tool, **args):
+        self.n += 1; self.send(f'"call-{self.n}"', tool, args); return self.reply(f'"call-{self.n}"')
+    def pick(self): return self("list_windows", pick=True)["windows"][0]["window_id"]
+    def close(self):
+        self.p.stdin.close(); assert self.p.wait(15) == 0
+        self.ear.join(5); assert not self.replies, f"replies nobody expected: {self.replies}"
+
+
+def record(folder, name, *flags, seconds=.5):
+    if "--fps" not in flags: flags += ("--fps", str(FPS))
+    p = subprocess.run([CLOT, "record", "--duration", str(seconds), "--json", "--out", f"{folder}/{name}.mp4", *flags], capture_output=True, text=True, timeout=60)
+    return json.loads(p.stdout), p.stderr
+
+
+# ---- Cases. Each returns one line of what it saw.
+def private_files(portal, folder):
+    """A take is private to this user while it is written and after it is saved."""
+    os.umask(0o022)  # the usual one, which would leave files readable by everyone
+    s = Server(folder); r = s("start_recording", window_id=s.pick(), fps=FPS, out="private.mp4"); assert "error" not in r, r
+    time.sleep(1)
+    exposed, seen = [], []
+    for base, dirs, files in os.walk(folder):
+        for f in files:
+            mode = stat.S_IMODE(os.stat(f"{base}/{f}").st_mode); seen.append(f"{mode:04o}")
+            if mode & 0o077: exposed.append(f)
+    r = s("stop_recording"); assert "error" not in r, r
+    s.close()
+    saved = stat.S_IMODE(os.stat(r["path"]).st_mode)
+    line = f"while recording {', '.join(seen)}; saved {saved:04o}; left behind {sorted(os.listdir(folder))}"
+    assert seen and not exposed and saved == 0o600 and os.listdir(folder) == ["private.mp4"], line
+    return line
+
+
+def late_collision(portal, folder):
+    """A file that takes the name during the take survives, and so does the take."""
+    s = Server(folder); r = s("start_recording", window_id=s.pick(), fps=FPS, out="taken.mp4"); assert "error" not in r, r
+    open(f"{folder}/taken.mp4", "w").write("someone else's"); time.sleep(.3)
+    r = s("stop_recording"); s.close(); assert "error" not in r, r
+    kept = open(f"{folder}/taken.mp4", "rb").read(); mode = stat.S_IMODE(os.stat(r["path"]).st_mode); frames = int(subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", r["path"]],
+                                                     capture_output=True, text=True, check=True).stdout)
+    line = f"recovered: {r.get('recovered')}, take {mode:04o} with {frames} frames, other file intact: {len(kept) == 14}, files: {len(os.listdir(folder))}"
+    assert r.get("recovered") and kept == b"someone else's" and mode == 0o600 and frames == r["frames"] and len(os.listdir(folder)) == 2, line
+    return line
+
+
+CASES = [private_files, late_collision]
+
+if __name__ == "__main__":
+    space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []
+    for key, name in dict(XDG_RUNTIME_DIR="run", XDG_CONFIG_HOME="config", XDG_STATE_HOME="state").items():
+        os.environ[key] = f"{home}/{name}"; os.makedirs(os.environ[key], 0o700)
+    os.environ.pop("CLOT_TEST_NODE", None)
+    def put(path, text):
+        path = f"{home}/config/{path}"; os.makedirs(os.path.dirname(path), exist_ok=True); open(path, "w").write(text)
+    # A silent speaker, and no real sound cards or cameras (WirePlumber 0.4, then 0.5).
+    put("pipewire/pipewire.conf.d/speaker.conf", """context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink
+        node.name = speaker media.class = Audio/Sink audio.position = [ FL FR ] monitor.channel-volumes = true } } ]""")
+    put("wireplumber/main.lua.d/51-none.lua", "alsa_monitor.enabled = false\nv4l2_monitor.enabled = false\nlibcamera_monitor.enabled = false\n")
+    put("wireplumber/bluetooth.lua.d/51-none.lua", "bluez_monitor.enabled = false\n")
+    put("wireplumber/wireplumber.conf.d/none.conf", "wireplumber.profiles = { main = { monitor.alsa = disabled monitor.bluez = disabled monitor.v4l2 = disabled monitor.libcamera = disabled } }")
+    tone = f"{home}/tone.wav"
+    with wave.open(tone, "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+        second = b"".join(struct.pack("<hh", *[int(12000 * math.sin(2 * math.pi * 440 * i / 48000))] * 2) for i in range(48000))
+        w.writeframes(second * 300)
+    log = open(f"{home}/log", "w")
+    def run(*args): children.append(subprocess.Popen(args, stdout=log, stderr=log))
+    try:
+        run("pipewire"); time.sleep(.7); run("wireplumber"); time.sleep(1.5)
+        run("gst-launch-1.0", "-q", "videotestsrc", "is-live=true", "!", "video/x-raw,format=BGRx,width=640,height=400,framerate=60/1", "!",
+            "pipewiresink", "mode=provide", "stream-properties=props,node.name=picture,media.class=Video/Source")
+        run("pw-play", tone)
+        node = None
+        for _ in range(300):  # GStreamer's first start looks at every plugin
+            time.sleep(.2)
+            for o in json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True).stdout or "[]"):
+                if ((o.get("info") or {}).get("props") or {}).get("node.name") == "picture": node = o["id"]
+            if node: break
+        if not node: sys.exit("the generated picture did not appear\n" + open(f"{home}/log").read()[-3000:])
+        portal, failed = Portal(node), 0
+        for case in CASES:
+            if sys.argv[1:] and case.__name__ not in sys.argv[1:]: continue
+            portal.cursors, portal.saves, portal.asked = 7, True, []
+            with tempfile.TemporaryDirectory(dir=home) as folder:
+                try: print("ok  ", case.__name__, "·", case(portal, folder), flush=True)
+                except AssertionError as e: failed += 1; print("FAIL", case.__name__, "·", e, flush=True)
+        sys.exit(failed != 0)
+    finally:
+        for p in reversed(children): p.kill(); p.wait()
+        space.cleanup()

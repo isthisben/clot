@@ -1,5 +1,7 @@
+#define _GNU_SOURCE // renameat2
 #include "clot.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -16,7 +18,7 @@ struct Movie {
     AVFrame *frame, *samples;
     AVPacket *packet;
     Audio *audio;
-    char *temp, *path;
+    char *dir, *temp, *path; // dir is private to this user and holds only temp
     int width, height, fps;
     int64_t audioAt, sent;
     bool header;
@@ -147,7 +149,16 @@ Movie *MovieOpen(const Settings *s, const char *vendor, Audio *audio) {
     g_strlcpy(m->stats.encoder, name, sizeof m->stats.encoder);
     m->stats.hardware = !strstr(name, "lib");
     g_autofree char *dir = g_path_get_dirname(s->path);
-    m->temp = g_strdup_printf("%s/.clot-%d-%08x.mp4", dir, getpid(), g_random_int());
+    // Like macOS: a mode-0700 folder beside the destination, and a mode-0600 file in it whatever the umask is.
+    m->dir = g_build_filename(dir, ".clot.XXXXXX", NULL);
+    if (!g_mkdtemp_full(m->dir, 0700)) {
+        g_clear_pointer(&m->dir, g_free);
+        return Fail(m, "Cannot create a private recording in that directory", 0), m;
+    }
+    m->temp = g_build_filename(m->dir, "take.mp4", NULL);
+    int fd = open(m->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return Fail(m, "Could not write here", AVERROR(errno)), m;
+    close(fd);
     int rc = avformat_alloc_output_context2(&m->file, NULL, "mp4", m->temp);
     if (rc < 0) return Fail(m, "MP4", rc), m;
     m->videoStream = avformat_new_stream(m->file, NULL);
@@ -287,6 +298,18 @@ static void Free(Movie *m) {
     m->file = NULL;
 }
 
+static void Clean(Movie *m) {
+    if (m->temp) g_unlink(m->temp);
+    if (m->dir) g_rmdir(m->dir);
+}
+
+// Give the finished take its name, and never replace a file that has it already.
+static bool Publish(const char *from, const char *to) {
+    if (!renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE)) return true;
+    // Some filesystems cannot promise that. A hard link refuses to replace as well.
+    return (errno == EINVAL || errno == ENOSYS) && !link(from, to);
+}
+
 bool MovieFinish(Movie *m, char **path, bool *recovered) {
     if (!m->stats.failure[0]) {
         avcodec_send_frame(m->video, NULL);
@@ -303,31 +326,30 @@ bool MovieFinish(Movie *m, char **path, bool *recovered) {
     if (!m->stats.written) Fail(m, "No frames were recorded", 0);
     Free(m);
     if (m->stats.failure[0]) {
-        if (m->temp) g_unlink(m->temp);
+        Clean(m);
         return false;
     }
-    // link() refuses to replace, so a file that appeared during the take survives.
-    if (link(m->temp, m->path) == 0) {
-        g_unlink(m->temp);
-        *path = g_strdup(m->path);
-    } else {
-        g_autofree char *stem = g_strndup(m->path, strlen(m->path) - 4);
-        *path = g_strdup_printf("%s-recovered-%08x.mp4", stem, g_random_int());
-        *recovered = true;
-        if (rename(m->temp, *path)) {
-            g_free(*path);
-            *path = g_strdup(m->temp);
-        }
+    // A file that appeared during the take survives, and so does the take.
+    bool saved = Publish(m->temp, *path = g_strdup(m->path));
+    *recovered = !saved;
+    for (int i = 0; i < 3 && !saved; i++) {
+        g_free(*path);
+        *path = g_strdup_printf("%.*s-recovered-%08x.mp4", (int)strlen(m->path) - 4, m->path, g_random_int());
+        saved = Publish(m->temp, *path);
     }
+    if (!saved) { // never delete a finished take: it stays in its private folder
+        g_free(*path);
+        *path = g_steal_pointer(&m->temp);
+    }
+    Clean(m);
     return true;
 }
 void MovieDiscard(Movie *m) {
     if (!m) return;
-    if (m->file) {
-        Free(m);
-        if (m->temp) g_unlink(m->temp);
-    }
+    Free(m);
+    Clean(m);
     g_free(m->temp);
+    g_free(m->dir);
     g_free(m->path);
     g_free(m);
 }

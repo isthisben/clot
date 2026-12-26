@@ -102,6 +102,8 @@ Delete the file and log in again to undo it. Agents do not need this: they send 
 
 `python3 tests/linux.py` records a generated picture through the MCP server with
 each encoder and checks the files. It needs GStreamer, `pw-dump` and `ffprobe`.
+`dbus-run-session -- /usr/bin/python3 tests/contract.py` checks file modes, overlapping and
+cancelled requests, sound and what clot asks the desktop for, without touching your session.
 
 ## Launch film
 

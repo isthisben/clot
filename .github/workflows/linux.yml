@@ -10,9 +10,12 @@ jobs:
       - run: |
           sudo apt-get update -q
           sudo apt-get install -qy clang lld pkg-config libglib2.0-dev libpipewire-0.3-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libegl-dev libgles-dev
+            libavcodec-dev libavformat-dev libavutil-dev libegl-dev libgles-dev \
+            ffmpeg pipewire pipewire-bin wireplumber gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire \
+            python3-gi libgl1-mesa-dri dbus-daemon
       - run: sh scripts/build-linux.sh
       - run: sh scripts/build-linux.sh test
+      - run: CLOT_FPS=15 dbus-run-session -- /usr/bin/python3 tests/contract.py
       - run: cc -std=c17 -Wall -Wextra -Werror tests/motion.c -o motion -lm && ./motion
       - run: |
           dist/clot --version
