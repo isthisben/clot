@@ -85,23 +85,11 @@ on a machine without a GPU. KDE offers the same portal, but nobody has tried it 
 - A choice lasts for one take. Only `--remember` asks the desktop to keep the permission,
   for `--again` to use. Both also work with `clot mcp`.
 - System sound is everything on the default output, not one app.
+- Wayland never tells one app about clicks in another. A person's take zooms where the
+  pointer comes to rest, without a click ring, unless your account can already read mouse
+  devices. Agents send `click_cue` instead.
 - The built-in demo app is macOS only, so `record_demo` needs a `window_id`.
 - The binary links to the system's FFmpeg 6 libraries, so build on the release you use.
-
-### Real clicks
-
-Wayland never tells one app about clicks in another. Out of the box clot zooms
-where the pointer comes to rest, without a click ring. For real clicks, allow
-your own login session to read mouse and touchpad devices:
-
-```sh
-sudo cp packaging/70-clot-mouse.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
-```
-
-The rule skips keyboards, and clot refuses any device that can type. It does let
-every program in your session see mouse and touchpad movement and buttons.
-Delete the file and log in again to undo it. Agents do not need this: they send `click_cue`.
 
 `python3 tests/linux.py` records a generated picture through the MCP server with
 each encoder and checks the files. It needs GStreamer, `pw-dump` and `ffprobe`.

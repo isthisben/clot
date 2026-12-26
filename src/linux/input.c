@@ -1,5 +1,5 @@
 // Wayland has no global click event, by design. clot reads button events from
-// mouse and touchpad nodes when the user has opted in (packaging/70-clot-mouse.rules).
+// mouse and touchpad nodes only where this user can already read them. It never asks for more access.
 // Anything that can type is refused, even if its node happens to be readable.
 #include "clot.h"
 #include <fcntl.h>

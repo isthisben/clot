@@ -682,7 +682,7 @@ static int Doctor(bool json) {
         if (h264) printf("%s H.264 with %s%s\n", hw ? "✓" : "·", h264, hw ? "" : " (on the CPU)");
         else puts("! H.264 — Install ffmpeg.");
         if (hevc) printf("%s HEVC with %s%s\n", hw265 ? "✓" : "·", hevc, hw265 ? "" : " (on the CPU)");
-        puts(mice ? "✓ Click zooms from mouse events" : "· Click access off — Zooms follow where the pointer rests. See README: Real clicks.");
+        puts(mice ? "✓ Click zooms from mouse events" : "· Click access off — Zooms follow where the pointer rests.");
     }
     InputClose(in);
     RenderClose(r);
