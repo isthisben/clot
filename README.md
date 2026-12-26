@@ -14,6 +14,8 @@ A native screen studio for humans and coding agents.</p>
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-26282d?style=flat-square&amp;labelColor=18191b"></a>
 </p>
 
+> **On Linux?** Build the Wayland backend from source. [Start here](#linux-wayland).
+
 ## Quickstart
 
 [clot v0.3.0](https://github.com/isthisben/clot/releases/tag/v0.3.0) adds
@@ -40,6 +42,66 @@ If Gatekeeper blocks the ad hoc signed binary, run `shasum -a 256 ~/.local/bin/c
 and compare the result with the **`clot`** entry in the
 [latest release’s SHA256SUMS](https://github.com/isthisben/clot/releases/latest/download/SHA256SUMS).
 If the hashes differ, do not run the binary.
+
+## Linux (Wayland)
+
+A native Linux backend for Ubuntu 24.04 and distributions based on it, with the
+same CLI, MCP tools, camera motion and themes as macOS.
+
+```sh
+sudo apt install clang lld pkg-config libglib2.0-dev libpipewire-0.3-dev \
+  libavcodec-dev libavformat-dev libavutil-dev libegl-dev libgles-dev
+sh scripts/build-linux.sh
+dist/clot doctor
+dist/clot record          # choose a window in your desktop's own dialog, Ctrl-C to finish
+dist/clot record --again  # same window, no dialog
+claude mcp add --transport stdio clot -- "$PWD/dist/clot" mcp
+```
+
+| Step | macOS | Linux |
+| --- | --- | --- |
+| Capture | ScreenCaptureKit | ScreenCast portal and PipeWire, shared GPU buffers when possible |
+| Compositor | Metal | OpenGL ES 3 |
+| Encoder | VideoToolbox | VA-API or NVENC, x264 on the CPU as a last resort |
+| Sound | ScreenCaptureKit | PipeWire: the default output, the default microphone, or both |
+
+Measured on an early build, on Pop!_OS 24.04 with COSMIC, an Intel iGPU and an RTX 4060 laptop, recording
+1080p60 H.264 from a generated 1920 × 1200 picture for eight seconds each. 100% is one core.
+
+| Encoder | CPU | Resident memory | Its own share (PSS) |
+| --- | ---: | ---: | ---: |
+| VA-API (Intel) | 12.7% | 164 MiB | 75 MiB |
+| NVENC (NVIDIA) | 19.2% | 312 MiB | 214 MiB |
+
+Tested on COSMIC and GNOME 46 with Intel graphics, and in CI on Ubuntu 24.04 with GNOME
+on a machine without a GPU. KDE offers the same portal, but nobody has tried it yet.
+
+**What differs**
+
+- Wayland does not let apps list windows or pick one by name. `clot windows`,
+  `--window NAME`, `--allow-app` and `--allow-window` therefore do not work.
+  The desktop's sharing dialog replaces them, and `--again` reuses the last choice.
+- System sound is everything on the default output, not one app.
+- The built-in demo app is macOS only.
+- The binary links to the system's FFmpeg 6 libraries, so build on the release you use.
+
+### Real clicks
+
+Wayland never tells one app about clicks in another. Out of the box clot zooms
+where the pointer comes to rest, without a click ring. For real clicks, allow
+your own login session to read mouse and touchpad devices:
+
+```sh
+sudo cp packaging/70-clot-mouse.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+```
+
+The rule skips keyboards, and clot refuses any device that can type. It does let
+every program in your session see mouse and touchpad movement and buttons.
+Delete the file and log in again to undo it. Agents do not need this: they send `click_cue`.
+
+`python3 tests/linux.py` records a generated picture through the MCP server with
+each encoder and checks the files. It needs GStreamer, `pw-dump` and `ffprobe`.
 
 ## Launch film
 

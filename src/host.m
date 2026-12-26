@@ -345,6 +345,10 @@ static NSString *Rate(id value) {
 static int Human(NSString *op, NSDictionary *args) {
     BOOL json = [args[@"json"] boolValue];
     if ([op isEqual:@"doctor"]) return Doctor(json);
+    if (args[@"again"]) {
+        fprintf(stderr, "clot: --again is for Linux. Choose a window with --window or --allow-window.\n");
+        return 1;
+    }
     if ([op isEqual:@"mcp"]) {
         allowedApp = args[@"allow-app"];
         if (args[@"allow-window"]) {
