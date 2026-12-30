@@ -469,11 +469,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     let accent_style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.accent) })
 
     v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
-        v.row("header", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.row("header", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             if !s.logo.is_none() {
-                v.image("logo", ui.Size { w: 32.0, h: 32.0 }, s.logo)
+                v.image("logo", ui.Size { w: 48.0, h: 48.0 }, s.logo)
             }
-            v.text("app_title", "clot", title_style)
+            v.text("app_title", "Clot Recorder", title_style)
             v.text("app_sub", "Record a window, the display or the built-in demo", muted)
         }
 
@@ -559,12 +559,12 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             .Done => v.text("status", status_text(s), accent_style),
             _ => v.text("status", status_text(s), muted),
         }
-        v.text("footer", "clot-ui drives the clot CLI. If capture is blocked, run `clot doctor` in the launching terminal.", muted)
+        v.text("footer", "Clot Recorder drives the clot CLI. If capture is blocked, run `clot doctor` in the launching terminal.", muted)
     }
 }
 
 priv fn app_shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window(ui.app.MAIN, "clot", 780.0, 640.0)
+    sh.window(ui.app.MAIN, "Clot Recorder", 780.0, 640.0)
 }
 
 priv fn app_draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {

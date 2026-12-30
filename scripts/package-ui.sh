@@ -3,8 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 mode=${1:-app}
-app="$ROOT/dist/clot-ui.app"
-dmg="$ROOT/dist/clot-ui-macos-arm64.dmg"
+app="$ROOT/dist/Clot Recorder.app"
+dmg="$ROOT/dist/Clot Recorder.dmg"
 
 build_app() {
     [ -x dist/clot-ui ] || { echo 'missing dist/clot-ui (run make interface)' >&2; exit 1; }
@@ -13,7 +13,7 @@ build_app() {
     mkdir -p .build dist
     stage=$(mktemp -d "$ROOT/.build/ui-app.XXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    bundle="$stage/clot-ui.app"
+    bundle="$stage/Clot Recorder.app"
     mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
     iconset="$stage/AppIcon.iconset"
     mkdir -p "$iconset"
@@ -44,17 +44,17 @@ build_app() {
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>clot</string>
+    <string>Clot Recorder</string>
     <key>CFBundleExecutable</key>
     <string>clot-ui</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.isthisben.clot.ui</string>
+    <string>com.isthisben.clot.recorder</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>clot</string>
+    <string>Clot Recorder</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -89,11 +89,11 @@ build_dmg() {
     trap 'rm -rf "$stage"' EXIT
     cp -R "$app" "$stage/"
     ln -s /Applications "$stage/Applications"
-    hdiutil create -volname "clot" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+    hdiutil create -volname "Clot Recorder" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
     rm -rf "$stage"
     trap - EXIT
     (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
-    echo "dist/clot-ui-macos-arm64.dmg  $(du -h "$dmg" | cut -f1)  ·  drag clot-ui.app to Applications"
+    echo "dist/Clot Recorder.dmg  $(du -h "$dmg" | cut -f1)  ·  drag Clot Recorder.app to Applications"
 }
 
 case "$mode" in

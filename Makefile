@@ -24,14 +24,10 @@ interface: dist/clot-ui
 dist/clot-ui: $(wildcard interface/*.blood) interface/package.lock scripts/env.sh
 	@. ./scripts/env.sh && mkdir -p "$$ROOT/dist" && cd interface && "$$BLOOD" check && "$$BLOOD" lint clot_ui && "$$BLOOD" build --release -o "$$ROOT/dist/clot-ui"
 
-app: dist/clot-ui.app
-
-dmg: dist/clot-ui-macos-arm64.dmg
-
-dist/clot-ui.app: dist/clot dist/clot-ui scripts/package-ui.sh interface/logo.png LICENSE $(wildcard licenses/*)
+app: dist/clot dist/clot-ui scripts/package-ui.sh interface/logo.png LICENSE $(wildcard licenses/*)
 	sh scripts/package-ui.sh app
 
-dist/clot-ui-macos-arm64.dmg: dist/clot-ui.app scripts/package-ui.sh
+dmg: app scripts/package-ui.sh
 	sh scripts/package-ui.sh dmg
 
 check:

@@ -236,13 +236,13 @@ A native Blood GUI for recording: choose **Window** (from a refreshable window l
 ```sh
 make interface
 dist/clot-ui            # sibling dist/clot, or `clot` on PATH; or: dist/clot-ui /path/to/clot
-make dmg                # dist/clot-ui-macos-arm64.dmg: drag clot-ui.app to Applications
+make dmg                # dist/Clot Recorder.dmg: drag Clot Recorder.app to Applications
 ```
 
 The UI builds as a separate `dist/clot-ui` binary with the pinned Blood compiler, so
 `clot` keeps its small release footprint. Takes save to `~/Movies`
 (falling back to `~/Desktop`, then your home folder). Launch it from a terminal with
-Screen Recording permission for the host (`clot doctor`), or install `clot-ui.app` from
+Screen Recording permission for the host (`clot doctor`), or install `Clot Recorder.app` from
 the DMG and allow it under Privacy & Security. `make check-interface` and
 `make test-interface` check and test the UI.
 
