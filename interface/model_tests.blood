@@ -12,7 +12,9 @@ test "record argv maps window, display and demo sources" {
         res: .Hd1080,
         theme: .Blood,
         codec: .H264,
-        audio: .None
+        audio: .None,
+        blur: .None,
+        show_pointer: true
     }
     let (command, args) = record_argv(window)
     assert command == "record"
@@ -31,7 +33,9 @@ test "record argv maps window, display and demo sources" {
         res: .Uhd4k,
         theme: .Mac,
         codec: .Hevc,
-        audio: .Both
+        audio: .Both,
+        blur: .Left,
+        show_pointer: false
     }
     let (display_command, display_args) = record_argv(display)
     assert display_command == "record"
@@ -41,6 +45,9 @@ test "record argv maps window, display and demo sources" {
     assert display_args.contains("macos")
     assert display_args.contains("hevc")
     assert display_args.contains("both")
+    assert display_args.contains("--blur")
+    assert display_args.contains("0,0,0.25,1")
+    assert display_args.contains("--no-pointer")
 
     let demo = RecordOptions {
         source: .Demo,
@@ -49,7 +56,9 @@ test "record argv maps window, display and demo sources" {
         res: .Hd1080,
         theme: .Minimal,
         codec: .H264,
-        audio: .System
+        audio: .System,
+        blur: .Top,
+        show_pointer: false
     }
     let (demo_command, demo_args) = record_argv(demo)
     assert demo_command == "demo"
@@ -58,6 +67,34 @@ test "record argv maps window, display and demo sources" {
     assert demo_args.contains("minimal")
     assert demo_args.contains("system")
     assert demo_args.contains("--json")
+    assert demo_args.contains("0,0,1,0.12")
+    // --no-pointer is record-only; the demo keeps its scripted pointer.
+    assert !demo_args.contains("--no-pointer")
+    assert !args.contains("--blur")
+    assert !args.contains("--no-pointer")
+}
+
+test "elapsed, size and duration formatting stay readable" {
+    assert format_elapsed(0) == "00:00"
+    assert format_elapsed(4) == "00:01"
+    assert format_elapsed(4 * 83) == "01:23"
+    assert format_elapsed(4 * 3723) == "1:02:03"
+    assert format_bytes(999.0) == "999 B"
+    assert format_bytes(500000.0) == "500 KB"
+    assert format_bytes(1234567.0) == "1.2 MB"
+    assert format_bytes(2500000000.0) == "2.5 GB"
+    assert format_duration(3.0) == "3 s"
+    assert format_duration(3.5) == "3.5 s"
+    assert format_duration(83.0) == "01:23"
+    let detail = take_detail(TakeResult {
+        path: "/tmp/a.mp4",
+        warning: "",
+        duration_s: 3.5,
+        width: 1920,
+        height: 1080,
+        bytes: 1234567.0
+    })
+    assert detail == "1920×1080 · 3.5 s · 1.2 MB"
 }
 
 test "window JSON parses rows and reports errors" {

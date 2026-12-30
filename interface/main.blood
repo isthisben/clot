@@ -6,6 +6,8 @@ priv const RES_LABELS: [str; 2] = ["1080p", "4k"]
 priv const THEME_LABELS: [str; 3] = ["blood", "minimal", "macos"]
 priv const CODEC_LABELS: [str; 2] = ["h264", "hevc"]
 priv const AUDIO_LABELS: [str; 4] = ["none", "system", "mic", "both"]
+priv const BLUR_LABELS: [str; 4] = ["none", "left", "top", "bottom"]
+priv const POINTER_LABELS: [str; 2] = ["show", "hide"]
 
 priv struct State {
     program: str
@@ -23,8 +25,13 @@ priv struct State {
     theme: ThemeChoice
     codec: Codec
     audio: AudioChoice
+    blur: BlurChoice
+    show_pointer: bool
     phase: Phase
     pid: Option<u32>
+    elapsed_ticks: u64
+    stopping_ticks: u64
+    terminate_sent: bool
     result_path: str
     detail: str
     message: str
@@ -85,6 +92,19 @@ priv fn audio_index(audio: AudioChoice) -> u64 {
     }
 }
 
+priv fn blur_index(blur: BlurChoice) -> u64 {
+    match blur {
+        .None => 0,
+        .Left => 1,
+        .Top => 2,
+        .Bottom => 3,
+    }
+}
+
+priv fn pointer_index(show_pointer: bool) -> u64 {
+    if show_pointer { 0 } else { 1 }
+}
+
 priv fn record_options(s: State) -> RecordOptions {
     RecordOptions {
         source: s.source,
@@ -93,7 +113,9 @@ priv fn record_options(s: State) -> RecordOptions {
         res: s.res,
         theme: s.theme,
         codec: s.codec,
-        audio: s.audio
+        audio: s.audio,
+        blur: s.blur,
+        show_pointer: s.show_pointer
     }
 }
 
@@ -119,7 +141,30 @@ priv fn selected_window_index(windows: Vec<WindowRow>, selected: Option<u64>) ->
 }
 
 priv fn window_label(row: WindowRow) -> str {
-    "${row.app} · ${row.title} #${row.id}"
+    let name = if row.title.is_empty() {
+        row.app.clone()
+    } else if row.app.is_empty() {
+        row.title.clone()
+    } else {
+        "${row.app} · ${row.title}"
+    }
+    "${name} · ${row.width}×${row.height} #${row.id}"
+}
+
+// Keep a still-valid selection; when exactly one window exists, select it
+// so Record is ready without an extra click. Recording still needs Record.
+priv fn reconcile_selection(mut s: State) {
+    match s.selected_window {
+        .Some(id) => {
+            if !window_exists(s.windows, id) {
+                s.selected_window = .None
+            }
+        }
+        .None => {}
+    }
+    if s.selected_window is .None && s.windows.len() == 1 {
+        s.selected_window = .Some(s.windows[0].id)
+    }
 }
 
 priv fn can_record(s: State) -> bool {
@@ -137,10 +182,18 @@ priv fn can_record(s: State) -> bool {
 priv fn status_text(s: State) -> str {
     match s.phase {
         .Idle => "Ready · takes save to ${s.out_dir}",
-        .Recording => "Recording… click Stop to finish the take.",
-        .Stopping => "Finishing the take…",
+        .Recording => "Recording ${format_elapsed(s.elapsed_ticks)} · click Stop to finish the take.",
+        .Stopping => stopping_text(s),
         .Done => done_text(s),
         .Failed => failed_text(s),
+    }
+}
+
+priv fn stopping_text(s: State) -> str {
+    if s.terminate_sent {
+        "Finishing the take ${format_elapsed(s.elapsed_ticks)}… sent terminate; still waiting for the file."
+    } else {
+        "Finishing the take ${format_elapsed(s.elapsed_ticks)}…"
     }
 }
 
@@ -298,6 +351,9 @@ priv fn start_recording(mut s: State) needs { std.sys.Process } {
         }
     }
     s.pid = .Some(pid)
+    s.elapsed_ticks = 0
+    s.stopping_ticks = 0
+    s.terminate_sent = false
     s.phase = .Recording
     s.result_path = ""
     s.detail = ""
@@ -317,6 +373,8 @@ priv fn stop_recording(mut s: State) needs { std.sys.Process } {
                     std.os.Errno { .. } => false,
                 }
             }
+            s.stopping_ticks = 0
+            s.terminate_sent = false
             s.phase = .Stopping
             s.message = ""
         }
@@ -326,6 +384,25 @@ priv fn stop_recording(mut s: State) needs { std.sys.Process } {
 
 priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
     if !is_active(s.phase) { return }
+    s.elapsed_ticks += 1
+    // Watchdog: if finalizing after Stop takes over ~15 s, escalate from
+    // SIGINT to SIGTERM (clot handles both as finish-the-take) instead of
+    // leaving the UI in Stopping forever.
+    if s.phase is .Stopping {
+        s.stopping_ticks += 1
+        if s.stopping_ticks >= 60 && !s.terminate_sent {
+            let pid = s.pid ?? 0
+            if pid != 0 {
+                let _ = try {
+                    std.sys.Process.kill(pid.to_u64(), 15)?
+                    true
+                } catch {
+                    std.os.Errno { .. } => false,
+                }
+            }
+            s.terminate_sent = true
+        }
+    }
     let pid = s.pid ?? 0
     if pid == 0 {
         s.phase = .Failed
@@ -335,9 +412,7 @@ priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Pro
     let text = read_optional(s.result_file)
     match parse_take_result(text) {
         .Done(result) => {
-            let mb = (result.bytes / 1000000.0).to_u64()
-            let secs = result.duration_s.to_u64()
-            let detail = "${result.width}×${result.height} · ${secs} s · ${mb} MB"
+            let detail = take_detail(result)
             s.result_path = result.path
             s.warning = result.warning
             s.detail = detail
@@ -396,14 +471,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
                 let (rows, message) = refresh_windows(s.program)
                 s.windows = rows
                 s.windows_error = message
-                match s.selected_window {
-                    .Some(id) => {
-                        if !window_exists(s.windows, id) {
-                            s.selected_window = .None
-                        }
-                    }
-                    .None => {}
-                }
+                reconcile_selection(mut s)
             }
         }
         .ToggleWindowList => {
@@ -449,6 +517,16 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
         .SetAudio(index) => {
             if !locked {
                 s.audio = if index == 0 { .None } else if index == 1 { .System } else if index == 2 { .Mic } else { .Both }
+            }
+        }
+        .SetBlur(index) => {
+            if !locked {
+                s.blur = if index == 0 { .None } else if index == 1 { .Left } else if index == 2 { .Top } else { .Bottom }
+            }
+        }
+        .SetPointer(index) => {
+            if !locked {
+                s.show_pointer = index == 0
             }
         }
     }
@@ -542,6 +620,22 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 ui.kit.segments(mut v, "audio_seg", AUDIO_LABELS, audio_index(s.audio), 300.0, .Dark, { i => Msg.SetAudio(i) })
             }
+            v.row("blur_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("blur_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("blur_label_t", "Blur region", row_label)
+                }
+                ui.kit.segments(mut v, "blur_seg", BLUR_LABELS, blur_index(s.blur), 300.0, .Dark, { i => Msg.SetBlur(i) })
+            }
+            v.row("pointer_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("pointer_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("pointer_label_t", "Pointer", row_label)
+                }
+                ui.kit.segments(mut v, "pointer_seg", POINTER_LABELS, pointer_index(s.show_pointer), 160.0, .Dark, { i => Msg.SetPointer(i) })
+            }
+            match s.blur {
+                .None => {}
+                _ => v.text("blur_hint", "Blur covers a fixed part of the source and follows the camera zoom. Check the take before sharing; hide secrets at the source.", muted),
+            }
         }
 
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
@@ -564,7 +658,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn app_shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window(ui.app.MAIN, "Clot Recorder", 780.0, 640.0)
+    sh.window(ui.app.MAIN, "Clot Recorder", 780.0, 720.0)
 }
 
 priv fn app_draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
@@ -582,6 +676,7 @@ pub fn main() -> u8 {
         let result_file = temp_file("result")
         let error_file = temp_file("error")
         let (windows, windows_error) = refresh_windows(program)
+        let initial_window: Option<u64> = if windows.len() == 1 { .Some(windows[0].id) } else { .None }
         let b64_text = std.bytes.of_str(LOGO_RGBA_B64)
         let logo_bytes: Vec<u8> = std.enc.base64_decode_vec(b64_text.view_of(), std.enc.Base64.Standard) catch {
             std.Malformed { .. } => [],
@@ -594,7 +689,7 @@ pub fn main() -> u8 {
             logo: ui.ImageId.none(),
             windows,
             windows_error,
-            selected_window: .None,
+            selected_window: initial_window,
             window_list_open: false,
             source: Source.Window,
             fps: Fps.F60,
@@ -602,8 +697,13 @@ pub fn main() -> u8 {
             theme: ThemeChoice.Blood,
             codec: Codec.H264,
             audio: AudioChoice.None,
+            blur: BlurChoice.None,
+            show_pointer: true,
             phase: Phase.Idle,
             pid: .None,
+            elapsed_ticks: 0,
+            stopping_ticks: 0,
+            terminate_sent: false,
             result_path: "",
             detail: "",
             message: "",

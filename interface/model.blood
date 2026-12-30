@@ -19,6 +19,9 @@ priv enum Codec { H264, Hevc }
 priv enum AudioChoice { None, System, Mic, Both }
 
 @derive(Copy, Eq)
+priv enum BlurChoice { None, Left, Top, Bottom }
+
+@derive(Copy, Eq)
 priv enum Phase { Idle, Recording, Stopping, Done, Failed }
 
 @derive(Copy, Eq)
@@ -32,6 +35,8 @@ priv enum Msg {
     SetTheme(u64)
     SetCodec(u64)
     SetAudio(u64)
+    SetBlur(u64)
+    SetPointer(u64)
     Record
     Stop
     Poll
@@ -54,6 +59,8 @@ priv struct RecordOptions {
     theme: ThemeChoice
     codec: Codec
     audio: AudioChoice
+    blur: BlurChoice
+    show_pointer: bool
 }
 
 priv struct TakeResult {
@@ -120,6 +127,22 @@ priv fn record_argv(opts: RecordOptions) -> (str, Vec<str>) {
     args.push(codec)
     args.push("--audio")
     args.push(audio)
+    // Fixed privacy presets, in the CLI's normalized source coordinates:
+    // a sidebar on the left, or a title/address bar along an edge.
+    let blur_region = match opts.blur {
+        .None => ""
+        .Left => "0,0,0.25,1"
+        .Top => "0,0,1,0.12"
+        .Bottom => "0,0.88,1,0.12"
+    }
+    if !blur_region.is_empty() {
+        args.push("--blur")
+        args.push(blur_region)
+    }
+    // The demo always shows its scripted pointer; --no-pointer is record-only.
+    if command == "record" && !opts.show_pointer {
+        args.push("--no-pointer")
+    }
     if command == "record" {
         args.push("--duration")
         args.push("600")
@@ -228,4 +251,52 @@ priv fn parse_take_result(json: str) -> TakeStatus {
         }
         .None => .Pending
     }
+}
+
+priv fn pad2(value: u64) -> str {
+    if value < 10 { "0${value}" } else { "${value}" }
+}
+
+// The UI polls the recorder every 250 ms, so four ticks make a second.
+priv fn format_elapsed(ticks: u64) -> str {
+    let seconds = ticks / 4
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    let rest = seconds % 60
+    if hours > 0 {
+        "${hours}:${pad2(minutes)}:${pad2(rest)}"
+    } else {
+        "${pad2(minutes)}:${pad2(rest)}"
+    }
+}
+
+priv fn format_bytes(bytes: f64) -> str {
+    if bytes < 1000.0 {
+        "${bytes.to_u64()} B"
+    } else if bytes < 1000000.0 {
+        "${(bytes / 1000.0).to_u64()} KB"
+    } else if bytes < 1000000000.0 {
+        let tenths = (bytes / 100000.0).to_u64()
+        "${tenths / 10}.${tenths % 10} MB"
+    } else {
+        let tenths = (bytes / 100000000.0).to_u64()
+        "${tenths / 10}.${tenths % 10} GB"
+    }
+}
+
+priv fn format_duration(seconds: f64) -> str {
+    if seconds >= 60.0 {
+        format_elapsed((seconds * 4.0).to_u64())
+    } else {
+        let tenths = (seconds * 10.0).to_u64()
+        if tenths % 10 == 0 {
+            "${tenths / 10} s"
+        } else {
+            "${tenths / 10}.${tenths % 10} s"
+        }
+    }
+}
+
+priv fn take_detail(result: TakeResult) -> str {
+    "${result.width}×${result.height} · ${format_duration(result.duration_s)} · ${format_bytes(result.bytes)}"
 }

@@ -163,6 +163,11 @@ through the same capture pipeline. The scripted clicks stay inside the demo.
 | `--no-pointer` | Hide the pointer and turn off click zooms and rings. |
 | `--json` | Print machine-readable results, including source rate, encoder rate, bytes and timings. |
 
+Value options accept both `--fps 30` and `--fps=30` (likewise `--window=`,
+`--out=`, `--blur=` and the rest). The equals form also lets a value itself
+start with dashes, as in `--window=--help`. Switches such as `--display`
+take no value and reject `--display=true`.
+
 ### Blur part of a window
 
 Blur the left quarter of the window, or cover two separate areas in the demo.
@@ -229,9 +234,14 @@ dialog to open it.
 
 ## Interface
 
-A native Blood GUI for recording: choose **Window** (from a refreshable window list),
-**Display** or **Demo**, set frame rate, resolution, theme, codec and audio, then
-**Record** or **Stop**. The saved path and any warning or error appear in the window.
+A native Blood GUI for recording: choose **Window** (from a refreshable window list
+that shows each window's size, preselecting it when only one exists),
+**Display** or **Demo**, set frame rate, resolution, theme, codec, audio, a fixed
+**blur region** preset (left sidebar, top bar or bottom bar) and whether the
+pointer shows, then **Record** or **Stop**. While recording, the status line
+shows the elapsed time; if finishing a take stalls, the UI escalates from
+interrupt to terminate after about fifteen seconds instead of waiting forever.
+The saved path, duration, size and any warning or error appear in the window.
 
 ```sh
 make interface

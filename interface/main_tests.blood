@@ -20,8 +20,13 @@ priv fn sample_state() -> State {
         theme: ThemeChoice.Blood,
         codec: Codec.H264,
         audio: AudioChoice.None,
+        blur: BlurChoice.None,
+        show_pointer: true,
         phase: Phase.Idle,
         pid: .None,
+        elapsed_ticks: 0,
+        stopping_ticks: 0,
+        terminate_sent: false,
         result_path: "",
         detail: "",
         message: "",
@@ -39,7 +44,7 @@ test "embedded logo decodes to a 48x48 RGBA bitmap" {
 }
 
 test "interface lays out its source, options and action controls headlessly" {
-    let w = ui.Scene.open<Msg>(64, 780.0, 640.0)
+    let w = ui.Scene.open<Msg>(64, 780.0, 720.0)
     let sh = ui.FakeShell {}
     w.prefer(.Instant)
     let kind = w.step_with(sample_state(), mut sh, ui.OutlineText {}, draw)
@@ -65,6 +70,12 @@ test "option messages update state and are ignored while recording" {
         assert state.codec is .Hevc
         on(mut state, Msg.SetAudio(3), mut cmds)
         assert state.audio is .Both
+        on(mut state, Msg.SetBlur(1), mut cmds)
+        assert state.blur is .Left
+        on(mut state, Msg.SetPointer(1), mut cmds)
+        assert !state.show_pointer
+        on(mut state, Msg.SetPointer(0), mut cmds)
+        assert state.show_pointer
         on(mut state, Msg.Source(1), mut cmds)
         assert state.source is .Display
         on(mut state, Msg.Source(0), mut cmds)
@@ -73,8 +84,10 @@ test "option messages update state and are ignored while recording" {
         state.phase = .Recording
         on(mut state, Msg.SetFps(1), mut cmds)
         on(mut state, Msg.Source(2), mut cmds)
+        on(mut state, Msg.SetBlur(3), mut cmds)
         assert state.fps is .F30
         assert state.source is .Window
+        assert state.blur is .Left
     }
 }
 
@@ -83,8 +96,9 @@ test "record enablement and status text reflect phase and selection" {
     assert can_record(state)
     assert status_text(state).contains("/tmp")
     state.phase = .Recording
+    state.elapsed_ticks = 4 * 83
     assert !can_record(state)
-    assert status_text(state).contains("Recording")
+    assert status_text(state).contains("Recording 01:23")
 
     state.phase = .Done
     state.result_path = "/tmp/take.mp4"
@@ -100,4 +114,25 @@ test "record enablement and status text reflect phase and selection" {
     state.selected_window = .None
     state.phase = .Idle
     assert !can_record(state)
+}
+
+test "window labels show dimensions and survive empty titles" {
+    let row = WindowRow { id: 612, app: "Safari", title: "Docs", width: 1280, height: 800 }
+    assert window_label(row) == "Safari · Docs · 1280×800 #612"
+    let untitled = WindowRow { id: 7, app: "Terminal", title: "", width: 900, height: 600 }
+    assert window_label(untitled) == "Terminal · 900×600 #7"
+}
+
+test "a sole window is preselected and a vanished selection clears" {
+    let state = sample_state()
+    let only: Vec<WindowRow> = []
+    only.push(WindowRow { id: 42, app: "Notes", title: "", width: 800, height: 600 })
+    state.windows = only
+    state.selected_window = .None
+    reconcile_selection(mut state)
+    assert state.selected_window is .Some(42)
+    let none: Vec<WindowRow> = []
+    state.windows = none
+    reconcile_selection(mut state)
+    assert state.selected_window is .None
 }
