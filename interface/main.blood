@@ -1,0 +1,627 @@
+namespace clot_ui
+
+priv const SOURCE_LABELS: [str; 3] = ["Window", "Display", "Demo"]
+priv const FPS_LABELS: [str; 2] = ["30", "60"]
+priv const RES_LABELS: [str; 2] = ["1080p", "4k"]
+priv const THEME_LABELS: [str; 3] = ["blood", "minimal", "macos"]
+priv const CODEC_LABELS: [str; 2] = ["h264", "hevc"]
+priv const AUDIO_LABELS: [str; 4] = ["none", "system", "mic", "both"]
+
+priv struct State {
+    program: str
+    out_dir: str
+    result_file: str
+    error_file: str
+    logo: ui.ImageId
+    windows: Vec<WindowRow>
+    windows_error: str
+    selected_window: Option<u64>
+    window_list_open: bool
+    source: Source
+    fps: Fps
+    res: Resolution
+    theme: ThemeChoice
+    codec: Codec
+    audio: AudioChoice
+    phase: Phase
+    pid: Option<u32>
+    result_path: str
+    detail: str
+    message: str
+    warning: str
+}
+
+priv fn is_active(phase: Phase) -> bool {
+    match phase {
+        .Recording => true,
+        .Stopping => true,
+        _ => false,
+    }
+}
+
+priv fn source_index(source: Source) -> u64 {
+    match source {
+        .Window => 0,
+        .Display => 1,
+        .Demo => 2,
+    }
+}
+
+priv fn fps_index(fps: Fps) -> u64 {
+    match fps {
+        .F30 => 0,
+        .F60 => 1,
+    }
+}
+
+priv fn res_index(res: Resolution) -> u64 {
+    match res {
+        .Hd1080 => 0,
+        .Uhd4k => 1,
+    }
+}
+
+priv fn theme_index(theme: ThemeChoice) -> u64 {
+    match theme {
+        .Blood => 0,
+        .Minimal => 1,
+        .Mac => 2,
+    }
+}
+
+priv fn codec_index(codec: Codec) -> u64 {
+    match codec {
+        .H264 => 0,
+        .Hevc => 1,
+    }
+}
+
+priv fn audio_index(audio: AudioChoice) -> u64 {
+    match audio {
+        .None => 0,
+        .System => 1,
+        .Mic => 2,
+        .Both => 3,
+    }
+}
+
+priv fn record_options(s: State) -> RecordOptions {
+    RecordOptions {
+        source: s.source,
+        window_id: s.selected_window,
+        fps: s.fps,
+        res: s.res,
+        theme: s.theme,
+        codec: s.codec,
+        audio: s.audio
+    }
+}
+
+priv fn window_exists(windows: Vec<WindowRow>, id: u64) -> bool {
+    for row in windows {
+        if row.id == id { return true }
+    }
+    false
+}
+
+priv fn selected_window_index(windows: Vec<WindowRow>, selected: Option<u64>) -> Option<u64> {
+    match selected {
+        .Some(id) => {
+            let index = 0
+            for row in windows {
+                if row.id == id { return .Some(index) }
+                index += 1
+            }
+            .None
+        }
+        .None => .None,
+    }
+}
+
+priv fn window_label(row: WindowRow) -> str {
+    "${row.app} · ${row.title} #${row.id}"
+}
+
+priv fn can_record(s: State) -> bool {
+    if is_active(s.phase) { return false }
+    match s.source {
+        .Window => match s.selected_window {
+            .Some(_) => true,
+            .None => false,
+        }
+        .Display => true,
+        .Demo => true,
+    }
+}
+
+priv fn status_text(s: State) -> str {
+    match s.phase {
+        .Idle => "Ready · takes save to ${s.out_dir}",
+        .Recording => "Recording… click Stop to finish the take.",
+        .Stopping => "Finishing the take…",
+        .Done => done_text(s),
+        .Failed => failed_text(s),
+    }
+}
+
+priv fn done_text(s: State) -> str {
+    if s.warning.is_empty() {
+        "Saved: ${s.result_path} · ${s.detail}"
+    } else {
+        "Saved: ${s.result_path} · ${s.detail} · ${s.warning}"
+    }
+}
+
+priv fn failed_text(s: State) -> str {
+    if s.message.is_empty() {
+        "Recording failed."
+    } else {
+        "${s.message}"
+    }
+}
+
+priv fn resolve_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() > 1 {
+        let given = args[1]
+        if !given.is_empty() && !given.starts_with("--") { return given.clone() }
+    }
+    match std.sys.Env.var("CLOT_BIN") {
+        .Some(value) => {
+            if !value.is_empty() { return value }
+        }
+        .None => {}
+    }
+    let self_path = match (try std.sys.Process.self_path()) {
+        .Ok(value) => value,
+        .Err(_) => "",
+    }
+    if !self_path.is_empty() {
+        let parent = match (try std.path.parent(self_path)) {
+            .Ok(value) => value,
+            .Err(_) => "",
+        }
+        if !parent.is_empty() {
+            let sibling = std.path.join(parent, "clot")
+            let exists = match (try std.sys.Fs.exists(sibling)) {
+                .Ok(value) => value,
+                .Err(_) => false,
+            }
+            if exists { return sibling }
+        }
+    }
+    "clot"
+}
+
+priv fn output_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "." }
+    let movies = std.path.join(home, "Movies")
+    if std.sys.Fs.exists(movies) catch { std.sys.IoError { .. } => false } { return movies }
+    let desktop = std.path.join(home, "Desktop")
+    if std.sys.Fs.exists(desktop) catch { std.sys.IoError { .. } => false } { return desktop }
+    home
+}
+
+priv fn temp_file(label: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let pid = std.sys.Process.pid()
+    std.path.join(base, "clot-ui-${pid}-${label}.json")
+}
+
+priv fn refresh_windows(program: str) -> (Vec<WindowRow>, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "windows")
+    std.sys.arg(mut cmd, "--json")
+    let output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return ([], "Could not run clot windows.")
+    }
+    match parse_windows(output.stdout) {
+        .Ok(rows) => (rows, ""),
+        .Err(message) => ([], message),
+    }
+}
+
+priv fn read_optional(path: str) -> str needs { std.sys.Fs } {
+    let exists = match (try std.sys.Fs.exists(path)) {
+        .Ok(value) => value,
+        .Err(_) => false,
+    }
+    if !exists { return "" }
+    let text: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    match text {
+        .Some(value) => value,
+        .None => "",
+    }
+}
+
+priv fn process_alive(pid: u32) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid.to_u64(), 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+priv fn start_recording(mut s: State) needs { std.sys.Process } {
+    match s.source {
+        .Window => match s.selected_window {
+            .Some(_) => {}
+            .None => {
+                s.phase = .Failed
+                s.message = "Choose a window before recording."
+                return
+            }
+        }
+        .Display => {}
+        .Demo => {}
+    }
+    let opts = record_options(s)
+    let (subcommand, args) = record_argv(opts)
+    let cmd = std.sys.command(s.program)
+    std.sys.arg(mut cmd, subcommand)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, s.out_dir)
+    let spawn = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.File { path: s.result_file.clone(), append: false },
+        stderr: std.sys.Stream.File { path: s.error_file.clone(), append: false },
+        own_group: false,
+        reset_sigpipe: true,
+        detached: true
+    }
+    let child = std.sys.spawn_io(cmd, spawn) catch {
+        std.sys.IoError { .. } => {
+            s.phase = .Failed
+            s.message = "Could not start ${s.program}."
+            return
+        }
+    }
+    let pid = match std.sys.IoChild.detach(move child) {
+        .Ok(value) => value,
+        .Err(err) => {
+            let held = match err {
+                std.sys.IoDetachError { child, error: _ } => child,
+            }
+            held.abort()
+            s.phase = .Failed
+            s.message = "Could not attach to the recording process."
+            return
+        }
+    }
+    s.pid = .Some(pid)
+    s.phase = .Recording
+    s.result_path = ""
+    s.detail = ""
+    s.message = ""
+    s.warning = ""
+}
+
+priv fn stop_recording(mut s: State) needs { std.sys.Process } {
+    match s.phase {
+        .Recording => {
+            let pid = s.pid ?? 0
+            if pid != 0 {
+                let _ = try {
+                    std.sys.Process.kill(pid.to_u64(), 2)?
+                    true
+                } catch {
+                    std.os.Errno { .. } => false,
+                }
+            }
+            s.phase = .Stopping
+            s.message = ""
+        }
+        _ => {}
+    }
+}
+
+priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+    if !is_active(s.phase) { return }
+    let pid = s.pid ?? 0
+    if pid == 0 {
+        s.phase = .Failed
+        s.message = "No active recording process."
+        return
+    }
+    let text = read_optional(s.result_file)
+    match parse_take_result(text) {
+        .Done(result) => {
+            let mb = (result.bytes / 1000000.0).to_u64()
+            let secs = result.duration_s.to_u64()
+            let detail = "${result.width}×${result.height} · ${secs} s · ${mb} MB"
+            s.result_path = result.path
+            s.warning = result.warning
+            s.detail = detail
+            s.message = ""
+            s.pid = .None
+            s.phase = .Done
+        }
+        .Failed(message) => {
+            s.message = message
+            s.result_path = ""
+            s.detail = ""
+            s.warning = ""
+            s.pid = .None
+            s.phase = .Failed
+        }
+        .Pending => {
+            if process_alive(pid) {
+                cmds.after(std.time.millis(250), Msg.Poll)
+            } else {
+                let stderr_text = read_optional(s.error_file)
+                let trimmed = stderr_text.trim()
+                if trimmed.is_empty() {
+                    s.message = "The recording ended without a result."
+                } else {
+                    s.message = trimmed.clone()
+                }
+                s.result_path = ""
+                s.detail = ""
+                s.warning = ""
+                s.pid = .None
+                s.phase = .Failed
+            }
+        }
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+    let locked = is_active(s.phase)
+    match move msg {
+        .Poll => {
+            poll_recording(mut s, mut cmds)
+        }
+        .Record => {
+            if !locked {
+                start_recording(mut s)
+                if is_active(s.phase) {
+                    cmds.after(std.time.millis(250), Msg.Poll)
+                }
+            }
+        }
+        .Stop => {
+            stop_recording(mut s)
+        }
+        .RefreshWindows => {
+            if !locked {
+                let (rows, message) = refresh_windows(s.program)
+                s.windows = rows
+                s.windows_error = message
+                match s.selected_window {
+                    .Some(id) => {
+                        if !window_exists(s.windows, id) {
+                            s.selected_window = .None
+                        }
+                    }
+                    .None => {}
+                }
+            }
+        }
+        .ToggleWindowList => {
+            if !locked {
+                s.window_list_open = !s.window_list_open
+            }
+        }
+        .PickWindow(index) => {
+            if !locked {
+                if index < s.windows.len() {
+                    s.selected_window = .Some(s.windows[index].id)
+                }
+                s.window_list_open = false
+                s.source = .Window
+            }
+        }
+        .Source(index) => {
+            if !locked {
+                s.window_list_open = false
+                s.source = if index == 0 { .Window } else if index == 1 { .Display } else { .Demo }
+            }
+        }
+        .SetFps(index) => {
+            if !locked {
+                s.fps = if index == 0 { .F30 } else { .F60 }
+            }
+        }
+        .SetRes(index) => {
+            if !locked {
+                s.res = if index == 0 { .Hd1080 } else { .Uhd4k }
+            }
+        }
+        .SetTheme(index) => {
+            if !locked {
+                s.theme = if index == 0 { .Blood } else if index == 1 { .Minimal } else { .Mac }
+            }
+        }
+        .SetCodec(index) => {
+            if !locked {
+                s.codec = if index == 0 { .H264 } else { .Hevc }
+            }
+        }
+        .SetAudio(index) => {
+            if !locked {
+                s.audio = if index == 0 { .None } else if index == 1 { .System } else if index == 2 { .Mic } else { .Both }
+            }
+        }
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    let card = v.style(ui.Style {
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border),
+        radius: 12.0, corners: .Squircle, pad: ui.Insets.all(16.0), clip_children: true
+    })
+    let title_style = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let section_label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+    let row_label = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.text) })
+    let error_style = v.style(ui.Style { color: .Some(ui.Color.srgb(236, 96, 96, 1.0)) })
+    let accent_style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.accent) })
+
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
+        v.row("header", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if !s.logo.is_none() {
+                v.image("logo", ui.Size { w: 32.0, h: 32.0 }, s.logo)
+            }
+            v.text("app_title", "clot", title_style)
+            v.text("app_sub", "Record a window, the display or the built-in demo", muted)
+        }
+
+        v.col("source_card", ui.Box { gap: 10.0, style: card }) { mut v =>
+            v.text("source_label", "SOURCE", section_label)
+            ui.kit.segments(mut v, "source_seg", SOURCE_LABELS, source_index(s.source), 300.0, .Dark, { i => Msg.Source(i) })
+            match s.source {
+                .Window => {
+                    let labels: Vec<str> = []
+                    for row in s.windows {
+                        labels.push(window_label(row))
+                    }
+                    let selected = selected_window_index(s.windows, s.selected_window)
+                    v.row("window_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("window_select", ui.Box { w: .Fixed { pt: 430.0 } }) { mut v =>
+                            ui.kit.select(mut v, "window_pick", "Choose a window", labels.view_of(), selected, s.window_list_open, .Dark, Msg.ToggleWindowList, { i => Msg.PickWindow(i) })
+                        }
+                        ui.kit.button(mut v, "refresh_windows", "Refresh", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, Msg.RefreshWindows)
+                    }
+                    if !s.windows_error.is_empty() {
+                        v.text("window_error", s.windows_error, error_style)
+                    } else if s.windows.is_empty() {
+                        v.text("window_empty", "No windows yet. Grant Screen Recording to this host, then Refresh.", muted)
+                    } else {
+                        v.text("window_hint", "${s.windows.len()} windows found. The camera follows clicks in the chosen window.", muted)
+                    }
+                }
+                .Display => {
+                    v.text("display_hint", "Records the entire main display, including other visible apps.", muted)
+                }
+                .Demo => {
+                    v.text("demo_hint", "Opens clot's built-in ten-second demo app and records it.", muted)
+                }
+            }
+        }
+
+        v.col("options_card", ui.Box { gap: 10.0, style: card }) { mut v =>
+            v.text("options_label", "OPTIONS", section_label)
+            v.row("fps_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("fps_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("fps_label_t", "Frame rate", row_label)
+                }
+                ui.kit.segments(mut v, "fps_seg", FPS_LABELS, fps_index(s.fps), 160.0, .Dark, { i => Msg.SetFps(i) })
+            }
+            v.row("res_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("res_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("res_label_t", "Resolution", row_label)
+                }
+                ui.kit.segments(mut v, "res_seg", RES_LABELS, res_index(s.res), 160.0, .Dark, { i => Msg.SetRes(i) })
+            }
+            v.row("theme_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("theme_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("theme_label_t", "Theme", row_label)
+                }
+                ui.kit.segments(mut v, "theme_seg", THEME_LABELS, theme_index(s.theme), 260.0, .Dark, { i => Msg.SetTheme(i) })
+            }
+            v.row("codec_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("codec_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("codec_label_t", "Codec", row_label)
+                }
+                ui.kit.segments(mut v, "codec_seg", CODEC_LABELS, codec_index(s.codec), 160.0, .Dark, { i => Msg.SetCodec(i) })
+            }
+            v.row("audio_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.col("audio_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
+                    v.text("audio_label_t", "Audio", row_label)
+                }
+                ui.kit.segments(mut v, "audio_seg", AUDIO_LABELS, audio_index(s.audio), 300.0, .Dark, { i => Msg.SetAudio(i) })
+            }
+        }
+
+        v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "record", "Record", ui.kit.ButtonStyle { kind: .Primary, disabled: !can_record(s) }, .Dark, Msg.Record)
+            let stoppable = match s.phase {
+                .Recording => true,
+                _ => false,
+            }
+            ui.kit.button(mut v, "stop", "Stop", ui.kit.ButtonStyle { kind: .Danger, disabled: !stoppable }, .Dark, Msg.Stop)
+            v.text("saves_to", "Saves to ${s.out_dir}", muted)
+        }
+
+        match s.phase {
+            .Failed => v.text("status", status_text(s), error_style),
+            .Done => v.text("status", status_text(s), accent_style),
+            _ => v.text("status", status_text(s), muted),
+        }
+        v.text("footer", "clot-ui drives the clot CLI. If capture is blocked, run `clot doctor` in the launching terminal.", muted)
+    }
+}
+
+priv fn app_shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "clot", 780.0, 640.0)
+}
+
+priv fn app_draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    draw(s, mut v)
+}
+
+priv fn app_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+    on(mut s, move msg, mut cmds)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let program = resolve_program()
+        let out_dir = output_dir()
+        let result_file = temp_file("result")
+        let error_file = temp_file("error")
+        let (windows, windows_error) = refresh_windows(program)
+        let b64_text = std.bytes.of_str(LOGO_RGBA_B64)
+        let logo_bytes: Vec<u8> = std.enc.base64_decode_vec(b64_text.view_of(), std.enc.Base64.Standard) catch {
+            std.Malformed { .. } => [],
+        }
+        let state = State {
+            program,
+            out_dir,
+            result_file,
+            error_file,
+            logo: ui.ImageId.none(),
+            windows,
+            windows_error,
+            selected_window: .None,
+            window_list_open: false,
+            source: Source.Window,
+            fps: Fps.F60,
+            res: Resolution.Hd1080,
+            theme: ThemeChoice.Blood,
+            codec: Codec.H264,
+            audio: AudioChoice.None,
+            phase: Phase.Idle,
+            pid: .None,
+            result_path: "",
+            detail: "",
+            message: "",
+            warning: ""
+        }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.wake_now()
+        let uploaded = false
+        while r.next(mut state, app_shell, app_draw, app_on) {
+            if !uploaded && r.is_open(ui.app.MAIN) {
+                let ok = r.with_window(ui.app.MAIN, { mut sh =>
+                    state.logo = sh.upload_image(logo_bytes.view_of(), LOGO_W, LOGO_H)
+                })
+                uploaded = ok
+                if ok { r.invalidate(ui.app.MAIN) }
+            }
+        }
+        0u8
+    }
+}

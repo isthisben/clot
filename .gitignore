@@ -3,6 +3,7 @@
 /.build/
 /dist/
 /src/.blood/
+/interface/.blood/
 /recordings/
 *.mp4
 *.mov

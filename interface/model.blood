@@ -1,0 +1,231 @@
+namespace clot_ui
+
+@derive(Copy, Eq)
+priv enum Source { Window, Display, Demo }
+
+@derive(Copy, Eq)
+priv enum Fps { F30, F60 }
+
+@derive(Copy, Eq)
+priv enum Resolution { Hd1080, Uhd4k }
+
+@derive(Copy, Eq)
+priv enum ThemeChoice { Blood, Minimal, Mac }
+
+@derive(Copy, Eq)
+priv enum Codec { H264, Hevc }
+
+@derive(Copy, Eq)
+priv enum AudioChoice { None, System, Mic, Both }
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Recording, Stopping, Done, Failed }
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Source(u64)
+    RefreshWindows
+    ToggleWindowList
+    PickWindow(u64)
+    SetFps(u64)
+    SetRes(u64)
+    SetTheme(u64)
+    SetCodec(u64)
+    SetAudio(u64)
+    Record
+    Stop
+    Poll
+}
+
+priv struct WindowRow {
+    id: u64
+    app: str
+    title: str
+    width: u64
+    height: u64
+}
+
+@derive(Copy)
+priv struct RecordOptions {
+    source: Source
+    window_id: Option<u64>
+    fps: Fps
+    res: Resolution
+    theme: ThemeChoice
+    codec: Codec
+    audio: AudioChoice
+}
+
+priv struct TakeResult {
+    path: str
+    warning: str
+    duration_s: f64
+    width: u64
+    height: u64
+    bytes: f64
+}
+
+priv enum TakeStatus {
+    Done(TakeResult)
+    Failed(str)
+    Pending
+}
+
+priv fn record_argv(opts: RecordOptions) -> (str, Vec<str>) {
+    let command = match opts.source {
+        .Demo => "demo"
+        .Window => "record"
+        .Display => "record"
+    }
+    let args: Vec<str> = []
+    match opts.source {
+        .Window => {
+            args.push("--window")
+            let id = opts.window_id ?? 0
+            args.push("${id}")
+        }
+        .Display => { args.push("--display") }
+        .Demo => {}
+    }
+    let fps = match opts.fps {
+        .F30 => "30"
+        .F60 => "60"
+    }
+    let res = match opts.res {
+        .Hd1080 => "1080p"
+        .Uhd4k => "4k"
+    }
+    let theme = match opts.theme {
+        .Blood => "blood"
+        .Minimal => "minimal"
+        .Mac => "macos"
+    }
+    let codec = match opts.codec {
+        .H264 => "h264"
+        .Hevc => "hevc"
+    }
+    let audio = match opts.audio {
+        .None => "none"
+        .System => "system"
+        .Mic => "mic"
+        .Both => "both"
+    }
+    args.push("--fps")
+    args.push(fps)
+    args.push("--res")
+    args.push(res)
+    args.push("--theme")
+    args.push(theme)
+    args.push("--codec")
+    args.push(codec)
+    args.push("--audio")
+    args.push(audio)
+    if command == "record" {
+        args.push("--duration")
+        args.push("600")
+    }
+    args.push("--json")
+    (command, args)
+}
+
+priv fn parse_windows(json: str) -> Result<Vec<WindowRow>, str> {
+    let c = std.json.Cursor.new(json)
+    let rest = c
+    let ok = (try rest.skip_value()).is_ok()
+    if !ok || !rest.at_end() { return .Err("Could not read the window list.") }
+    let err = c.get_field("error") catch { std.json.Bad { .. } => .None }
+    match err {
+        .Some(value) => {
+            let msg = value.as_str() catch { std.json.Bad { .. } => "Window discovery failed." }
+            return .Err(msg)
+        }
+        .None => {}
+    }
+    let parsed: Option<Vec<WindowRow>> = try {
+        let list = c.field("windows")?
+        let out: Vec<WindowRow> = []
+        let iter = list
+        while iter.next_elem()? is .Some(item) {
+            out.push(WindowRow {
+                id: item.field("window_id")?.as_u64()?,
+                app: item.str_or("app", "")?,
+                title: item.str_or("title", "")?,
+                width: item.field("width")?.as_u64()?,
+                height: item.field("height")?.as_u64()?
+            })
+        }
+        .Some(out)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    match parsed {
+        .Some(rows) => .Ok(rows)
+        .None => .Err("Unexpected window list.")
+    }
+}
+
+priv fn opt_str(c: std.json.Cursor, key: str) -> str {
+    let field: Option<std.json.Cursor> = match (try c.get_field(key)) {
+        .Ok(value) => value,
+        .Err(_) => .None,
+    }
+    match field {
+        .Some(value) => match (try value.as_str()) {
+            .Ok(text) => text,
+            .Err(_) => "",
+        }
+        .None => "",
+    }
+}
+
+priv fn opt_f64(c: std.json.Cursor, key: str) -> f64 {
+    let field = c.get_field(key) catch { std.json.Bad { .. } => .None }
+    match field {
+        .Some(value) => value.as_f64() catch { std.json.Bad { .. } => 0.0 }
+        .None => 0.0
+    }
+}
+
+priv fn opt_u64(c: std.json.Cursor, key: str) -> u64 {
+    let field = c.get_field(key) catch { std.json.Bad { .. } => .None }
+    match field {
+        .Some(value) => value.as_u64() catch { std.json.Bad { .. } => 0 }
+        .None => 0
+    }
+}
+
+priv fn parse_take_result(json: str) -> TakeStatus {
+    let trimmed = json.trim()
+    if trimmed.is_empty() { return .Pending }
+    let c = std.json.Cursor.new(trimmed)
+    let rest = c
+    let ok = (try rest.skip_value()).is_ok()
+    if !ok || !rest.at_end() { return .Pending }
+    let err = c.get_field("error") catch { std.json.Bad { .. } => .None }
+    match err {
+        .Some(value) => {
+            let msg = value.as_str() catch { std.json.Bad { .. } => "Recording failed." }
+            return .Failed(msg)
+        }
+        .None => {}
+    }
+    let path_field = c.get_field("path") catch { std.json.Bad { .. } => .None }
+    match path_field {
+        .Some(value) => {
+            let path = match (try value.as_str()) {
+                .Ok(text) => text,
+                .Err(_) => "",
+            }
+            if path.is_empty() { return .Pending }
+            return .Done(TakeResult {
+                path,
+                warning: opt_str(c, "warning"),
+                duration_s: opt_f64(c, "duration_s"),
+                width: opt_u64(c, "width"),
+                height: opt_u64(c, "height"),
+                bytes: opt_f64(c, "bytes")
+            })
+        }
+        .None => .Pending
+    }
+}

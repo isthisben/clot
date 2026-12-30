@@ -4,7 +4,7 @@ OBJC := -Os -fobjc-arc -Wall -Wextra -Wno-unused-parameter -Wno-c23-extensions -
 MEDIA := -framework Foundation -framework AVFoundation -framework AppKit -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework ImageIO -framework QuartzCore
 NATIVE := $(MEDIA) -framework ApplicationServices -framework Metal -framework ScreenCaptureKit
 SRC := $(wildcard src/*.blood src/*.m src/*.h src/*.metal)
-.PHONY: all bootstrap release check test test-media test-live test-audio test-mic benchmark-audio benchmark-cpu test-clients test-soundtrack benchmark-idle benchmark demo film verify
+.PHONY: all bootstrap release interface app dmg check check-interface test test-interface test-media test-live test-audio test-mic benchmark-audio benchmark-cpu test-clients test-soundtrack benchmark-idle benchmark demo film verify
 
 all: release
 
@@ -19,9 +19,30 @@ release: dist/clot
 dist/clot: $(SRC) scripts/env.sh scripts/build-release.sh scripts/package.py LICENSE $(wildcard licenses/*)
 	sh scripts/build-release.sh
 
+interface: dist/clot-ui
+
+dist/clot-ui: $(wildcard interface/*.blood) interface/package.lock scripts/env.sh
+	@. ./scripts/env.sh && mkdir -p "$$ROOT/dist" && cd interface && "$$BLOOD" check && "$$BLOOD" lint clot_ui && "$$BLOOD" build --release -o "$$ROOT/dist/clot-ui"
+
+app: dist/clot-ui.app
+
+dmg: dist/clot-ui-macos-arm64.dmg
+
+dist/clot-ui.app: dist/clot dist/clot-ui scripts/package-ui.sh interface/logo.png LICENSE $(wildcard licenses/*)
+	sh scripts/package-ui.sh app
+
+dist/clot-ui-macos-arm64.dmg: dist/clot-ui.app scripts/package-ui.sh
+	sh scripts/package-ui.sh dmg
+
 check:
 	@. ./scripts/env.sh && cd src && "$$BLOOD" check && "$$BLOOD" lint
 	$(CC) $(OBJC) -Werror -fsyntax-only src/*.m
+
+check-interface:
+	@. ./scripts/env.sh && cd interface && "$$BLOOD" check && "$$BLOOD" lint clot_ui
+
+test-interface:
+	@. ./scripts/env.sh && cd interface && "$$BLOOD" test
 
 test: release check .build/motion
 	@. ./scripts/env.sh && cd src && BLOOD_NO_VERDICT_CACHE=1 "$$BLOOD" test

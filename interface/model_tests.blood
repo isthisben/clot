@@ -1,0 +1,119 @@
+namespace clot_ui
+
+priv const WINDOWS_JSON: str = "{\"windows\":[{\"window_id\":612,\"app\":\"Safari\",\"title\":\"Docs\",\"width\":1280,\"height\":800},{\"window_id\":7,\"app\":\"Terminal\",\"title\":\"zsh\",\"width\":900,\"height\":600}]}"
+
+priv const TAKE_JSON: str = "{\"path\":\"/Users/me/Movies/clot-20250101.mp4\",\"duration_s\":3.5,\"width\":1920,\"height\":1080,\"bytes\":1234567.0,\"warning\":\"partial\"}"
+
+test "record argv maps window, display and demo sources" {
+    let window = RecordOptions {
+        source: .Window,
+        window_id: .Some(612),
+        fps: .F30,
+        res: .Hd1080,
+        theme: .Blood,
+        codec: .H264,
+        audio: .None
+    }
+    let (command, args) = record_argv(window)
+    assert command == "record"
+    assert args.contains("--window")
+    assert args.contains("612")
+    assert args.contains("--fps")
+    assert args.contains("30")
+    assert args.contains("--duration")
+    assert args.contains("600")
+    assert args.contains("--json")
+
+    let display = RecordOptions {
+        source: .Display,
+        window_id: .None,
+        fps: .F60,
+        res: .Uhd4k,
+        theme: .Mac,
+        codec: .Hevc,
+        audio: .Both
+    }
+    let (display_command, display_args) = record_argv(display)
+    assert display_command == "record"
+    assert display_args.contains("--display")
+    assert !display_args.contains("--window")
+    assert display_args.contains("4k")
+    assert display_args.contains("macos")
+    assert display_args.contains("hevc")
+    assert display_args.contains("both")
+
+    let demo = RecordOptions {
+        source: .Demo,
+        window_id: .None,
+        fps: .F60,
+        res: .Hd1080,
+        theme: .Minimal,
+        codec: .H264,
+        audio: .System
+    }
+    let (demo_command, demo_args) = record_argv(demo)
+    assert demo_command == "demo"
+    assert !demo_args.contains("--display")
+    assert !demo_args.contains("--duration")
+    assert demo_args.contains("minimal")
+    assert demo_args.contains("system")
+    assert demo_args.contains("--json")
+}
+
+test "window JSON parses rows and reports errors" {
+    let parsed = parse_windows(WINDOWS_JSON)
+    let rows = match parsed {
+        .Ok(rows) => rows,
+        .Err(_) => [],
+    }
+    assert rows.len() == 2
+    assert rows[0].id == 612
+    assert rows[0].app == "Safari"
+    assert rows[0].title == "Docs"
+    assert rows[0].width == 1280
+    assert rows[1].id == 7
+    assert rows[1].app == "Terminal"
+
+    let failed = parse_windows("{\"error\":\"Allow Screen Recording\"}")
+    let message = match failed {
+        .Ok(_) => "",
+        .Err(message) => message,
+    }
+    assert message == "Allow Screen Recording"
+
+    let bad = parse_windows("not json")
+    assert match bad {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+test "take result distinguishes pending, success and failure" {
+    assert match parse_take_result("") {
+        .Pending => true,
+        _ => false,
+    }
+    assert match parse_take_result("{\"path\":\"/tmp/a") {
+        .Pending => true,
+        _ => false,
+    }
+    assert match parse_take_result("{\"error\":\"Output exists\"}") {
+        .Failed(message) => message == "Output exists",
+        _ => false,
+    }
+    let done = match parse_take_result(TAKE_JSON) {
+        .Done(result) => result,
+        _ => TakeResult {
+            path: "",
+            warning: "",
+            duration_s: 0.0,
+            width: 0,
+            height: 0,
+            bytes: 0.0
+        },
+    }
+    assert done.path == "/Users/me/Movies/clot-20250101.mp4"
+    assert done.warning == "partial"
+    assert done.width == 1920
+    assert done.height == 1080
+}

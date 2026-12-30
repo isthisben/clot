@@ -1,0 +1,103 @@
+namespace clot_ui
+
+priv fn sample_state() -> State {
+    let windows: Vec<WindowRow> = []
+    windows.push(WindowRow { id: 612, app: "Safari", title: "Docs", width: 1280, height: 800 })
+    windows.push(WindowRow { id: 7, app: "Terminal", title: "zsh", width: 900, height: 600 })
+    State {
+        program: "clot",
+        out_dir: "/tmp",
+        result_file: "/tmp/clot-ui-test-result.json",
+        error_file: "/tmp/clot-ui-test-error.json",
+        logo: ui.ImageId.none(),
+        windows,
+        windows_error: "",
+        selected_window: .Some(612),
+        window_list_open: false,
+        source: Source.Window,
+        fps: Fps.F60,
+        res: Resolution.Hd1080,
+        theme: ThemeChoice.Blood,
+        codec: Codec.H264,
+        audio: AudioChoice.None,
+        phase: Phase.Idle,
+        pid: .None,
+        result_path: "",
+        detail: "",
+        message: "",
+        warning: ""
+    }
+}
+
+test "embedded logo decodes to a 48x48 RGBA bitmap" {
+    let b64_text = std.bytes.of_str(LOGO_RGBA_B64)
+    let bytes: Vec<u8> = std.enc.base64_decode_vec(b64_text.view_of(), std.enc.Base64.Standard) catch {
+        std.Malformed { .. } => [],
+    }
+    assert LOGO_W == 48 && LOGO_H == 48
+    assert bytes.len() == LOGO_W * LOGO_H * 4
+}
+
+test "interface lays out its source, options and action controls headlessly" {
+    let w = ui.Scene.open<Msg>(64, 780.0, 640.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let kind = w.step_with(sample_state(), mut sh, ui.OutlineText {}, draw)
+    assert !(kind is .Idle)
+    let root = ui.Id.root().child("root")
+    assert w.rect_of(root.child("source_card")) is .Some(_)
+    assert w.rect_of(root.child("options_card")) is .Some(_)
+    assert w.rect_of(root.child("actions").child("record")) is .Some(_)
+    assert w.rect_of(root.child("actions").child("stop")) is .Some(_)
+}
+
+test "option messages update state and are ignored while recording" {
+    let state = sample_state()
+    let cmds = ui.Cmds.new<Msg>()
+    provide { std.sys.Host } {
+        on(mut state, Msg.SetFps(0), mut cmds)
+        assert state.fps is .F30
+        on(mut state, Msg.SetRes(1), mut cmds)
+        assert state.res is .Uhd4k
+        on(mut state, Msg.SetTheme(2), mut cmds)
+        assert state.theme is .Mac
+        on(mut state, Msg.SetCodec(1), mut cmds)
+        assert state.codec is .Hevc
+        on(mut state, Msg.SetAudio(3), mut cmds)
+        assert state.audio is .Both
+        on(mut state, Msg.Source(1), mut cmds)
+        assert state.source is .Display
+        on(mut state, Msg.Source(0), mut cmds)
+        assert state.source is .Window
+
+        state.phase = .Recording
+        on(mut state, Msg.SetFps(1), mut cmds)
+        on(mut state, Msg.Source(2), mut cmds)
+        assert state.fps is .F30
+        assert state.source is .Window
+    }
+}
+
+test "record enablement and status text reflect phase and selection" {
+    let state = sample_state()
+    assert can_record(state)
+    assert status_text(state).contains("/tmp")
+    state.phase = .Recording
+    assert !can_record(state)
+    assert status_text(state).contains("Recording")
+
+    state.phase = .Done
+    state.result_path = "/tmp/take.mp4"
+    state.detail = "1920×1080 · 2 s · 1 MB"
+    state.warning = ""
+    assert status_text(state).contains("/tmp/take.mp4")
+
+    state.phase = .Failed
+    state.message = "Output already exists"
+    assert status_text(state) == "Output already exists"
+
+    state.source = .Window
+    state.selected_window = .None
+    state.phase = .Idle
+    assert !can_record(state)
+}
