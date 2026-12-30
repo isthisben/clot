@@ -14,8 +14,7 @@ test "record argv maps window, display and demo sources" {
         codec: .H264,
         audio: .None,
         blur: .None,
-        show_pointer: true,
-        max_duration_s: 300
+        show_pointer: true
     }
     let (command, args) = record_argv(window)
     assert command == "record"
@@ -24,7 +23,7 @@ test "record argv maps window, display and demo sources" {
     assert args.contains("--fps")
     assert args.contains("30")
     assert args.contains("--duration")
-    assert args.contains("300")
+    assert args.contains("600")
     assert args.contains("--json")
 
     let display = RecordOptions {
@@ -36,8 +35,7 @@ test "record argv maps window, display and demo sources" {
         codec: .Hevc,
         audio: .Both,
         blur: .Left,
-        show_pointer: false,
-        max_duration_s: 600
+        show_pointer: false
     }
     let (display_command, display_args) = record_argv(display)
     assert display_command == "record"
@@ -60,8 +58,7 @@ test "record argv maps window, display and demo sources" {
         codec: .H264,
         audio: .System,
         blur: .Top,
-        show_pointer: false,
-        max_duration_s: 600
+        show_pointer: false
     }
     let (demo_command, demo_args) = record_argv(demo)
     assert demo_command == "demo"
@@ -169,7 +166,6 @@ test "settings round-trip and fall back to defaults" {
         blur: BlurChoice.Right,
         show_pointer: false,
         out_choice: OutChoice.Desktop,
-        duration: DurationChoice.M5
     }
     let back = decode_settings(encode_settings(s))
     assert back.source is .Display
@@ -181,7 +177,6 @@ test "settings round-trip and fall back to defaults" {
     assert back.blur is .Right
     assert !back.show_pointer
     assert back.out_choice is .Desktop
-    assert back.duration is .M5
     let fallback = decode_settings("not json")
     assert fallback.source is .Window
     assert fallback.fps is .F60
@@ -222,7 +217,6 @@ test "windows dedupe, recents cap and size estimates" {
     assert estimate_mb_per_min(Resolution.Hd1080, Fps.F30, Codec.H264) == 71
     assert estimate_mb_per_min(Resolution.Uhd4k, Fps.F60, Codec.H264) == 435
     assert estimate_mb_per_min(Resolution.Uhd4k, Fps.F60, Codec.Hevc) == 313
-    assert duration_seconds(DurationChoice.M5) == 300
     assert reveal_program(true) == "xdg-open"
     assert reveal_program(false) == "open"
 }

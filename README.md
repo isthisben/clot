@@ -242,8 +242,8 @@ A native Blood GUI for recording: choose **Window** (from a refreshable window l
 that shows each window's size, preselecting it when only one exists),
 **Display** or **Demo**, set frame rate, resolution, theme, codec, audio, a fixed
 **blur region** preset (left or right sidebar, top bar or bottom bar), whether the
-pointer shows, where takes save (**Movies**, **Desktop** or **Home**) and a
-**max duration** (1, 5 or 10 minutes), then **Record** or **Stop**. An estimate
+pointer shows and where takes save (**Movies**, **Desktop** or **Home**),
+then **Record** or **Stop**. An estimate
 of megabytes per minute at the chosen settings is shown before you start, and
 every option is remembered between launches in `~/.clot-ui-settings.json`.
 **Check permissions** runs `clot doctor --json` and summarizes it in the window.

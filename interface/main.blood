@@ -8,7 +8,6 @@ priv const CODEC_LABELS: [str; 2] = ["h264", "hevc"]
 priv const AUDIO_LABELS: [str; 4] = ["none", "system", "mic", "both"]
 priv const BLUR_LABELS: [str; 5] = ["none", "left", "right", "top", "bottom"]
 priv const OUT_LABELS: [str; 3] = ["Movies", "Desktop", "Home"]
-priv const DURATION_LABELS: [str; 3] = ["1 min", "5 min", "10 min"]
 priv const POINTER_LABELS: [str; 2] = ["show", "hide"]
 
 priv struct State {
@@ -30,7 +29,6 @@ priv struct State {
     blur: BlurChoice
     show_pointer: bool
     out_choice: OutChoice
-    duration: DurationChoice
     settings_path: str
     doctor_text: str
     version: str
@@ -118,13 +116,6 @@ priv fn out_index(choice: OutChoice) -> u64 {
     }
 }
 
-priv fn duration_index(choice: DurationChoice) -> u64 {
-    match choice {
-        .M1 => 0,
-        .M5 => 1,
-        .M10 => 2,
-    }
-}
 
 priv fn pointer_index(show_pointer: bool) -> u64 {
     if show_pointer { 0 } else { 1 }
@@ -141,7 +132,6 @@ priv fn record_options(s: State) -> RecordOptions {
         audio: s.audio,
         blur: s.blur,
         show_pointer: s.show_pointer,
-        max_duration_s: duration_seconds(s.duration)
     }
 }
 
@@ -156,7 +146,6 @@ priv fn settings_of(s: State) -> Settings {
         blur: s.blur,
         show_pointer: s.show_pointer,
         out_choice: s.out_choice,
-        duration: s.duration
     }
 }
 
@@ -657,11 +646,6 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
                 s.out_dir = output_dir(s.out_choice)
             }
         }
-        .SetDuration(index) => {
-            if !locked {
-                s.duration = if index == 0 { .M1 } else if index == 1 { .M5 } else { .M10 }
-            }
-        }
         .Doctor => {
             if !locked {
                 s.doctor_text = run_doctor(s.program)
@@ -785,12 +769,6 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         }
                         ui.kit.segments(mut v, "out_seg", OUT_LABELS, out_index(s.out_choice), 248.0, .Dark, { i => Msg.SetOutDir(i) })
                     }
-                    v.row("duration_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        v.col("duration_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
-                            v.text("duration_label_t", "Duration", row_label)
-                        }
-                        ui.kit.segments(mut v, "duration_seg", DURATION_LABELS, duration_index(s.duration), 248.0, .Dark, { i => Msg.SetDuration(i) })
-                    }
                 }
             }
             match s.blur {
@@ -893,7 +871,6 @@ pub fn main() -> u8 {
             blur: saved.blur,
             show_pointer: saved.show_pointer,
             out_choice: saved.out_choice,
-            duration: saved.duration,
             settings_path: saved_path,
             doctor_text: "",
             version,

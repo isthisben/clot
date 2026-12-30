@@ -24,8 +24,6 @@ priv enum BlurChoice { None, Left, Right, Top, Bottom }
 @derive(Copy, Eq)
 priv enum OutChoice { Movies, Desktop, Home }
 
-@derive(Copy, Eq)
-priv enum DurationChoice { M1, M5, M10 }
 
 @derive(Copy, Eq)
 priv enum Phase { Idle, Recording, Stopping, Done, Failed }
@@ -44,7 +42,6 @@ priv enum Msg {
     SetBlur(u64)
     SetPointer(u64)
     SetOutDir(u64)
-    SetDuration(u64)
     Doctor
     OpenFolder
     Record
@@ -71,7 +68,6 @@ priv struct RecordOptions {
     audio: AudioChoice
     blur: BlurChoice
     show_pointer: bool
-    max_duration_s: u64
 }
 
 priv struct TakeResult {
@@ -157,7 +153,7 @@ priv fn record_argv(opts: RecordOptions) -> (str, Vec<str>) {
     }
     if command == "record" {
         args.push("--duration")
-        args.push("${opts.max_duration_s}")
+        args.push("600")
     }
     args.push("--json")
     (command, args)
@@ -313,13 +309,6 @@ priv fn take_detail(result: TakeResult) -> str {
     "${result.width}×${result.height} · ${format_duration(result.duration_s)} · ${format_bytes(result.bytes)}"
 }
 
-priv fn duration_seconds(choice: DurationChoice) -> u64 {
-    match choice {
-        .M1 => 60,
-        .M5 => 300,
-        .M10 => 600,
-    }
-}
 
 // Mirrors the native encoder's average bitrate (19 Mbps at 1080p, 58 Mbps
 // at 4K, HEVC at 0.72x, halved at 30 fps), so the UI can warn about size
@@ -386,7 +375,6 @@ priv struct Settings {
     blur: BlurChoice
     show_pointer: bool
     out_choice: OutChoice
-    duration: DurationChoice
 }
 
 priv fn default_settings() -> Settings {
@@ -400,7 +388,6 @@ priv fn default_settings() -> Settings {
         blur: BlurChoice.None,
         show_pointer: true,
         out_choice: OutChoice.Movies,
-        duration: DurationChoice.M10
     }
 }
 
@@ -416,8 +403,7 @@ priv fn encode_settings(s: Settings) -> str {
     }
     let pointer = if s.show_pointer { "show" } else { "hide" }
     let out_dir = match s.out_choice { .Movies => "movies", .Desktop => "desktop", .Home => "home" }
-    let duration = match s.duration { .M1 => "60", .M5 => "300", .M10 => "600" }
-    "{\"source\":\"$source\",\"fps\":\"$fps\",\"res\":\"$res\",\"theme\":\"$theme\",\"codec\":\"$codec\",\"audio\":\"$audio\",\"blur\":\"$blur\",\"pointer\":\"$pointer\",\"out_dir\":\"$out_dir\",\"duration\":\"$duration\"}\n"
+    "{\"source\":\"$source\",\"fps\":\"$fps\",\"res\":\"$res\",\"theme\":\"$theme\",\"codec\":\"$codec\",\"audio\":\"$audio\",\"blur\":\"$blur\",\"pointer\":\"$pointer\",\"out_dir\":\"$out_dir\"}\n"
 }
 
 // Unknown or missing fields fall back to defaults, so a hand-edited or
@@ -458,11 +444,6 @@ priv fn decode_settings(json: str) -> Settings {
         "desktop" => OutChoice.Desktop,
         "home" => OutChoice.Home,
         _ => OutChoice.Movies,
-    }
-    s.duration = match opt_str(c, "duration") {
-        "60" => DurationChoice.M1,
-        "300" => DurationChoice.M5,
-        _ => DurationChoice.M10,
     }
     s
 }

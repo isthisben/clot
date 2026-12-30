@@ -23,7 +23,6 @@ priv fn sample_state() -> State {
         blur: BlurChoice.None,
         show_pointer: true,
         out_choice: OutChoice.Movies,
-        duration: DurationChoice.M10,
         settings_path: "",
         doctor_text: "",
         version: "clot 0.3.0",
@@ -80,8 +79,6 @@ test "option messages update state and are ignored while recording" {
         assert state.blur is .Left
         on(mut state, Msg.SetBlur(2), mut cmds)
         assert state.blur is .Right
-        on(mut state, Msg.SetDuration(0), mut cmds)
-        assert state.duration is .M1
         on(mut state, Msg.SetOutDir(2), mut cmds)
         assert state.out_choice is .Home
         on(mut state, Msg.SetPointer(1), mut cmds)
