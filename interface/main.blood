@@ -506,8 +506,9 @@ priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Pro
     match parse_take_result(text) {
         .Done(result) => {
             let detail = take_detail(result)
+            let saved = result.path.clone()
             s.result_path = result.path
-            s.recent = recent_push(s.recent, result.path)
+            s.recent = recent_push(s.recent, saved)
             s.warning = result.warning
             s.detail = detail
             s.message = ""
