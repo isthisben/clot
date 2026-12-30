@@ -6,7 +6,9 @@ priv const RES_LABELS: [str; 2] = ["1080p", "4k"]
 priv const THEME_LABELS: [str; 3] = ["blood", "minimal", "macos"]
 priv const CODEC_LABELS: [str; 2] = ["h264", "hevc"]
 priv const AUDIO_LABELS: [str; 4] = ["none", "system", "mic", "both"]
-priv const BLUR_LABELS: [str; 4] = ["none", "left", "top", "bottom"]
+priv const BLUR_LABELS: [str; 5] = ["none", "left", "right", "top", "bottom"]
+priv const OUT_LABELS: [str; 3] = ["Movies", "Desktop", "Home"]
+priv const DURATION_LABELS: [str; 3] = ["1 min", "5 min", "10 min"]
 priv const POINTER_LABELS: [str; 2] = ["show", "hide"]
 
 priv struct State {
@@ -27,6 +29,12 @@ priv struct State {
     audio: AudioChoice
     blur: BlurChoice
     show_pointer: bool
+    out_choice: OutChoice
+    duration: DurationChoice
+    settings_path: str
+    doctor_text: str
+    version: str
+    recent: Vec<str>
     phase: Phase
     pid: Option<u32>
     elapsed_ticks: u64
@@ -96,8 +104,25 @@ priv fn blur_index(blur: BlurChoice) -> u64 {
     match blur {
         .None => 0,
         .Left => 1,
-        .Top => 2,
-        .Bottom => 3,
+        .Right => 2,
+        .Top => 3,
+        .Bottom => 4,
+    }
+}
+
+priv fn out_index(choice: OutChoice) -> u64 {
+    match choice {
+        .Movies => 0,
+        .Desktop => 1,
+        .Home => 2,
+    }
+}
+
+priv fn duration_index(choice: DurationChoice) -> u64 {
+    match choice {
+        .M1 => 0,
+        .M5 => 1,
+        .M10 => 2,
     }
 }
 
@@ -115,7 +140,35 @@ priv fn record_options(s: State) -> RecordOptions {
         codec: s.codec,
         audio: s.audio,
         blur: s.blur,
-        show_pointer: s.show_pointer
+        show_pointer: s.show_pointer,
+        max_duration_s: duration_seconds(s.duration)
+    }
+}
+
+priv fn settings_of(s: State) -> Settings {
+    Settings {
+        source: s.source,
+        fps: s.fps,
+        res: s.res,
+        theme: s.theme,
+        codec: s.codec,
+        audio: s.audio,
+        blur: s.blur,
+        show_pointer: s.show_pointer,
+        out_choice: s.out_choice,
+        duration: s.duration
+    }
+}
+
+priv fn save_settings(s: State) needs { std.sys.Fs } {
+    if s.settings_path.is_empty() { return }
+    let _ = try {
+        let fd = std.sys.Fs.open(s.settings_path, std.sys.OpenHow.Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, encode_settings(settings_of(s)))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
     }
 }
 
@@ -182,7 +235,7 @@ priv fn can_record(s: State) -> bool {
 priv fn status_text(s: State) -> str {
     match s.phase {
         .Idle => "Ready · takes save to ${s.out_dir}",
-        .Recording => "Recording ${format_elapsed(s.elapsed_ticks)} · click Stop to finish the take.",
+        .Recording => "● REC ${format_elapsed(s.elapsed_ticks)} · click Stop to finish the take.",
         .Stopping => stopping_text(s),
         .Done => done_text(s),
         .Failed => failed_text(s),
@@ -246,14 +299,65 @@ priv fn resolve_program() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     "clot"
 }
 
-priv fn output_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn output_dir(choice: OutChoice) -> str needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { return "." }
-    let movies = std.path.join(home, "Movies")
-    if std.sys.Fs.exists(movies) catch { std.sys.IoError { .. } => false } { return movies }
-    let desktop = std.path.join(home, "Desktop")
-    if std.sys.Fs.exists(desktop) catch { std.sys.IoError { .. } => false } { return desktop }
+    let wanted = match choice {
+        .Movies => std.path.join(home, "Movies"),
+        .Desktop => std.path.join(home, "Desktop"),
+        .Home => home.clone(),
+    }
+    if std.sys.Fs.exists(wanted) catch { std.sys.IoError { .. } => false } { return wanted }
     home
+}
+
+priv fn settings_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return "" }
+    std.path.join(home, ".clot-ui-settings.json")
+}
+
+priv fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    if path.is_empty() { return default_settings() }
+    let text = read_optional(path)
+    if text.is_empty() { return default_settings() }
+    decode_settings(text)
+}
+
+priv fn program_version(program: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--version")
+    let output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return "",
+    }
+    output.stdout.trim().clone()
+}
+
+priv fn run_doctor(program: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "doctor")
+    std.sys.arg(mut cmd, "--json")
+    let output = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return "Doctor check failed: could not run clot doctor.",
+    }
+    parse_doctor(output.stdout)
+}
+
+priv fn open_folder(path: str) needs { std.sys.Process } {
+    if path.is_empty() { return }
+    let parent = match (try std.path.parent(path)) {
+        .Ok(value) => value,
+        .Err(_) => "",
+    }
+    let target = if parent.is_empty() { path.clone() } else { parent }
+    let cmd = std.sys.command(reveal_program(std.os.target() is .Linux))
+    std.sys.arg(mut cmd, target)
+    let _ = try {
+        std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
 }
 
 priv fn temp_file(label: str) -> str needs { std.sys.Env, std.sys.Process } {
@@ -270,7 +374,7 @@ priv fn refresh_windows(program: str) -> (Vec<WindowRow>, str) needs { std.sys.P
         std.sys.IoError { .. } => return ([], "Could not run clot windows.")
     }
     match parse_windows(output.stdout) {
-        .Ok(rows) => (rows, ""),
+        .Ok(rows) => (dedupe_windows(rows), ""),
         .Err(message) => ([], message),
     }
 }
@@ -414,6 +518,7 @@ priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Pro
         .Done(result) => {
             let detail = take_detail(result)
             s.result_path = result.path
+            s.recent = recent_push(s.recent, result.path)
             s.warning = result.warning
             s.detail = detail
             s.message = ""
@@ -449,8 +554,19 @@ priv fn poll_recording(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Pro
     }
 }
 
-priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let locked = is_active(s.phase)
+    let persist = match msg {
+        .Poll => false,
+        .Record => false,
+        .Stop => false,
+        .Doctor => false,
+        .OpenFolder => false,
+        .RefreshWindows => false,
+        .ToggleWindowList => false,
+        .PickWindow(_) => false,
+        _ => true,
+    }
     match move msg {
         .Poll => {
             poll_recording(mut s, mut cmds)
@@ -492,6 +608,12 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             if !locked {
                 s.window_list_open = false
                 s.source = if index == 0 { .Window } else if index == 1 { .Display } else { .Demo }
+                if index == 0 && s.windows.is_empty() && s.windows_error.is_empty() {
+                    let (rows, message) = refresh_windows(s.program)
+                    s.windows = rows
+                    s.windows_error = message
+                    reconcile_selection(mut s)
+                }
             }
         }
         .SetFps(index) => {
@@ -521,7 +643,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .SetBlur(index) => {
             if !locked {
-                s.blur = if index == 0 { .None } else if index == 1 { .Left } else if index == 2 { .Top } else { .Bottom }
+                s.blur = if index == 0 { .None } else if index == 1 { .Left } else if index == 2 { .Right } else if index == 3 { .Top } else { .Bottom }
             }
         }
         .SetPointer(index) => {
@@ -529,7 +651,28 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
                 s.show_pointer = index == 0
             }
         }
+        .SetOutDir(index) => {
+            if !locked {
+                s.out_choice = if index == 0 { .Movies } else if index == 1 { .Desktop } else { .Home }
+                s.out_dir = output_dir(s.out_choice)
+            }
+        }
+        .SetDuration(index) => {
+            if !locked {
+                s.duration = if index == 0 { .M1 } else if index == 1 { .M5 } else { .M10 }
+            }
+        }
+        .Doctor => {
+            if !locked {
+                s.doctor_text = run_doctor(s.program)
+            }
+        }
+        .OpenFolder => {
+            open_folder(s.result_path)
+        }
     }
+    // Persist every option change so the next launch opens as left.
+    if persist && !locked { save_settings(s) }
 }
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {
@@ -590,51 +733,75 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
 
         v.col("options_card", ui.Box { gap: 10.0, style: card }) { mut v =>
             v.text("options_label", "OPTIONS", section_label)
-            v.row("fps_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("fps_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("fps_label_t", "Frame rate", row_label)
+            v.row("options_cols", ui.Box { gap: 16.0 }) { mut v =>
+                v.col("options_left", ui.Box { w: .Fixed { pt: 340.0 }, gap: 10.0 }) { mut v =>
+                    v.row("fps_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("fps_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("fps_label_t", "Frame rate", row_label)
+                        }
+                        ui.kit.segments(mut v, "fps_seg", FPS_LABELS, fps_index(s.fps), 140.0, .Dark, { i => Msg.SetFps(i) })
+                    }
+                    v.row("res_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("res_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("res_label_t", "Resolution", row_label)
+                        }
+                        ui.kit.segments(mut v, "res_seg", RES_LABELS, res_index(s.res), 140.0, .Dark, { i => Msg.SetRes(i) })
+                    }
+                    v.row("theme_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("theme_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("theme_label_t", "Theme", row_label)
+                        }
+                        ui.kit.segments(mut v, "theme_seg", THEME_LABELS, theme_index(s.theme), 248.0, .Dark, { i => Msg.SetTheme(i) })
+                    }
+                    v.row("codec_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("codec_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("codec_label_t", "Codec", row_label)
+                        }
+                        ui.kit.segments(mut v, "codec_seg", CODEC_LABELS, codec_index(s.codec), 140.0, .Dark, { i => Msg.SetCodec(i) })
+                    }
+                    v.row("audio_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("audio_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("audio_label_t", "Audio", row_label)
+                        }
+                        ui.kit.segments(mut v, "audio_seg", AUDIO_LABELS, audio_index(s.audio), 248.0, .Dark, { i => Msg.SetAudio(i) })
+                    }
                 }
-                ui.kit.segments(mut v, "fps_seg", FPS_LABELS, fps_index(s.fps), 160.0, .Dark, { i => Msg.SetFps(i) })
-            }
-            v.row("res_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("res_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("res_label_t", "Resolution", row_label)
+                v.col("options_right", ui.Box { w: .Fixed { pt: 340.0 }, gap: 10.0 }) { mut v =>
+                    v.row("blur_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("blur_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("blur_label_t", "Blur region", row_label)
+                        }
+                        ui.kit.segments(mut v, "blur_seg", BLUR_LABELS, blur_index(s.blur), 248.0, .Dark, { i => Msg.SetBlur(i) })
+                    }
+                    v.row("pointer_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("pointer_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("pointer_label_t", "Pointer", row_label)
+                        }
+                        ui.kit.segments(mut v, "pointer_seg", POINTER_LABELS, pointer_index(s.show_pointer), 140.0, .Dark, { i => Msg.SetPointer(i) })
+                    }
+                    v.row("out_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("out_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("out_label_t", "Save to", row_label)
+                        }
+                        ui.kit.segments(mut v, "out_seg", OUT_LABELS, out_index(s.out_choice), 248.0, .Dark, { i => Msg.SetOutDir(i) })
+                    }
+                    v.row("duration_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.col("duration_label", ui.Box { w: .Fixed { pt: 84.0 } }) { mut v =>
+                            v.text("duration_label_t", "Duration", row_label)
+                        }
+                        ui.kit.segments(mut v, "duration_seg", DURATION_LABELS, duration_index(s.duration), 248.0, .Dark, { i => Msg.SetDuration(i) })
+                    }
                 }
-                ui.kit.segments(mut v, "res_seg", RES_LABELS, res_index(s.res), 160.0, .Dark, { i => Msg.SetRes(i) })
-            }
-            v.row("theme_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("theme_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("theme_label_t", "Theme", row_label)
-                }
-                ui.kit.segments(mut v, "theme_seg", THEME_LABELS, theme_index(s.theme), 260.0, .Dark, { i => Msg.SetTheme(i) })
-            }
-            v.row("codec_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("codec_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("codec_label_t", "Codec", row_label)
-                }
-                ui.kit.segments(mut v, "codec_seg", CODEC_LABELS, codec_index(s.codec), 160.0, .Dark, { i => Msg.SetCodec(i) })
-            }
-            v.row("audio_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("audio_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("audio_label_t", "Audio", row_label)
-                }
-                ui.kit.segments(mut v, "audio_seg", AUDIO_LABELS, audio_index(s.audio), 300.0, .Dark, { i => Msg.SetAudio(i) })
-            }
-            v.row("blur_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("blur_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("blur_label_t", "Blur region", row_label)
-                }
-                ui.kit.segments(mut v, "blur_seg", BLUR_LABELS, blur_index(s.blur), 300.0, .Dark, { i => Msg.SetBlur(i) })
-            }
-            v.row("pointer_row", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                v.col("pointer_label", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v =>
-                    v.text("pointer_label_t", "Pointer", row_label)
-                }
-                ui.kit.segments(mut v, "pointer_seg", POINTER_LABELS, pointer_index(s.show_pointer), 160.0, .Dark, { i => Msg.SetPointer(i) })
             }
             match s.blur {
                 .None => {}
                 _ => v.text("blur_hint", "Blur covers a fixed part of the source and follows the camera zoom. Check the take before sharing; hide secrets at the source.", muted),
+            }
+            v.text("estimate_hint", "≈ ${estimate_mb_per_min(s.res, s.fps, s.codec)} MB per minute at these settings. Settings are remembered between launches.", muted)
+            match s.audio {
+                .Mic => v.text("mic_hint", "Microphone needs permission for the launching host; run a CLI mic take once to grant it.", muted),
+                .Both => v.text("mic_hint", "Microphone needs permission for the launching host; use headphones so speakers stay out of the mic.", muted),
+                _ => {}
             }
         }
 
@@ -645,34 +812,59 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 _ => false,
             }
             ui.kit.button(mut v, "stop", "Stop", ui.kit.ButtonStyle { kind: .Danger, disabled: !stoppable }, .Dark, Msg.Stop)
-            v.text("saves_to", "Saves to ${s.out_dir}", muted)
+            ui.kit.button(mut v, "doctor", "Check permissions", ui.kit.ButtonStyle { kind: .Secondary, disabled: is_active(s.phase) }, .Dark, Msg.Doctor)
+            let has_result = !s.result_path.is_empty()
+            ui.kit.button(mut v, "open_folder", "Open folder", ui.kit.ButtonStyle { kind: .Secondary, disabled: !has_result }, .Dark, Msg.OpenFolder)
+        }
+        v.text("saves_to", "Saves to ${s.out_dir}", muted)
+        if !s.doctor_text.is_empty() {
+            v.text("doctor_text", s.doctor_text, accent_style)
         }
 
         match s.phase {
             .Failed => v.text("status", status_text(s), error_style),
+            .Recording => v.text("status", status_text(s), error_style),
             .Done => v.text("status", status_text(s), accent_style),
             _ => v.text("status", status_text(s), muted),
         }
-        v.text("footer", "Clot Recorder drives the clot CLI. If capture is blocked, run `clot doctor` in the launching terminal.", muted)
+        if !s.recent.is_empty() {
+            v.text("recent_label", "RECENT TAKES", section_label)
+            let shown = 0u64
+            for path in s.recent {
+                if shown < 3 {
+                    v.text("recent_${shown}", path, muted)
+                }
+                shown += 1
+            }
+        }
+        let footer = if s.version.is_empty() {
+            "Clot Recorder drives the clot CLI. If capture is blocked, run `clot doctor` in the launching terminal."
+        } else {
+            "Clot Recorder drives ${s.version}. If capture is blocked, run `clot doctor` in the launching terminal."
+        }
+        v.text("footer", footer, muted)
     }
 }
 
 priv fn app_shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window(ui.app.MAIN, "Clot Recorder", 780.0, 720.0)
+    sh.window(ui.app.MAIN, "Clot Recorder", 780.0, 840.0)
 }
 
 priv fn app_draw(_w: ui.app.Main, s: State, mut v: ui.View<Msg>) {
     draw(s, mut v)
 }
 
-priv fn app_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+priv fn app_on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     on(mut s, move msg, mut cmds)
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let program = resolve_program()
-        let out_dir = output_dir()
+        let saved_path = settings_path()
+        let saved = load_settings(saved_path)
+        let out_dir = output_dir(saved.out_choice)
+        let version = program_version(program)
         let result_file = temp_file("result")
         let error_file = temp_file("error")
         let (windows, windows_error) = refresh_windows(program)
@@ -681,6 +873,7 @@ pub fn main() -> u8 {
         let logo_bytes: Vec<u8> = std.enc.base64_decode_vec(b64_text.view_of(), std.enc.Base64.Standard) catch {
             std.Malformed { .. } => [],
         }
+        let recent: Vec<str> = []
         let state = State {
             program,
             out_dir,
@@ -691,14 +884,20 @@ pub fn main() -> u8 {
             windows_error,
             selected_window: initial_window,
             window_list_open: false,
-            source: Source.Window,
-            fps: Fps.F60,
-            res: Resolution.Hd1080,
-            theme: ThemeChoice.Blood,
-            codec: Codec.H264,
-            audio: AudioChoice.None,
-            blur: BlurChoice.None,
-            show_pointer: true,
+            source: saved.source,
+            fps: saved.fps,
+            res: saved.res,
+            theme: saved.theme,
+            codec: saved.codec,
+            audio: saved.audio,
+            blur: saved.blur,
+            show_pointer: saved.show_pointer,
+            out_choice: saved.out_choice,
+            duration: saved.duration,
+            settings_path: saved_path,
+            doctor_text: "",
+            version,
+            recent,
             phase: Phase.Idle,
             pid: .None,
             elapsed_ticks: 0,

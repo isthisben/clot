@@ -162,6 +162,10 @@ through the same capture pipeline. The scripted clicks stay inside the demo.
 | `--out PATH` | New `.mp4` in an existing folder. Existing files are never replaced. |
 | `--no-pointer` | Hide the pointer and turn off click zooms and rings. |
 | `--json` | Print machine-readable results, including source rate, encoder rate, bytes and timings. |
+| `--dry-run` | Validate the command and print the resolved options as JSON, recording nothing. |
+
+A typo'd flag suggests the intended one: `clot record --fsp 30` fails with
+`unexpected '--fsp' for record; did you mean '--fps'?`.
 
 Value options accept both `--fps 30` and `--fps=30` (likewise `--window=`,
 `--out=`, `--blur=` and the rest). The equals form also lets a value itself
@@ -237,11 +241,17 @@ dialog to open it.
 A native Blood GUI for recording: choose **Window** (from a refreshable window list
 that shows each window's size, preselecting it when only one exists),
 **Display** or **Demo**, set frame rate, resolution, theme, codec, audio, a fixed
-**blur region** preset (left sidebar, top bar or bottom bar) and whether the
-pointer shows, then **Record** or **Stop**. While recording, the status line
-shows the elapsed time; if finishing a take stalls, the UI escalates from
-interrupt to terminate after about fifteen seconds instead of waiting forever.
-The saved path, duration, size and any warning or error appear in the window.
+**blur region** preset (left or right sidebar, top bar or bottom bar), whether the
+pointer shows, where takes save (**Movies**, **Desktop** or **Home**) and a
+**max duration** (1, 5 or 10 minutes), then **Record** or **Stop**. An estimate
+of megabytes per minute at the chosen settings is shown before you start, and
+every option is remembered between launches in `~/.clot-ui-settings.json`.
+**Check permissions** runs `clot doctor --json` and summarizes it in the window.
+While recording, the status line shows a red `● REC` timer; if finishing a take
+stalls, the UI escalates from interrupt to terminate after about fifteen
+seconds instead of waiting forever. The saved path, duration, size, recent
+takes and any warning or error appear in the window, with **Open folder** to
+reveal the last take.
 
 ```sh
 make interface

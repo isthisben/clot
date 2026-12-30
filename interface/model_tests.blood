@@ -14,7 +14,8 @@ test "record argv maps window, display and demo sources" {
         codec: .H264,
         audio: .None,
         blur: .None,
-        show_pointer: true
+        show_pointer: true,
+        max_duration_s: 300
     }
     let (command, args) = record_argv(window)
     assert command == "record"
@@ -23,7 +24,7 @@ test "record argv maps window, display and demo sources" {
     assert args.contains("--fps")
     assert args.contains("30")
     assert args.contains("--duration")
-    assert args.contains("600")
+    assert args.contains("300")
     assert args.contains("--json")
 
     let display = RecordOptions {
@@ -35,7 +36,8 @@ test "record argv maps window, display and demo sources" {
         codec: .Hevc,
         audio: .Both,
         blur: .Left,
-        show_pointer: false
+        show_pointer: false,
+        max_duration_s: 600
     }
     let (display_command, display_args) = record_argv(display)
     assert display_command == "record"
@@ -58,7 +60,8 @@ test "record argv maps window, display and demo sources" {
         codec: .H264,
         audio: .System,
         blur: .Top,
-        show_pointer: false
+        show_pointer: false,
+        max_duration_s: 600
     }
     let (demo_command, demo_args) = record_argv(demo)
     assert demo_command == "demo"
@@ -153,4 +156,73 @@ test "take result distinguishes pending, success and failure" {
     assert done.warning == "partial"
     assert done.width == 1920
     assert done.height == 1080
+}
+
+test "settings round-trip and fall back to defaults" {
+    let s = Settings {
+        source: Source.Display,
+        fps: Fps.F30,
+        res: Resolution.Uhd4k,
+        theme: ThemeChoice.Mac,
+        codec: Codec.Hevc,
+        audio: AudioChoice.Both,
+        blur: BlurChoice.Right,
+        show_pointer: false,
+        out_choice: OutChoice.Desktop,
+        duration: DurationChoice.M5
+    }
+    let back = decode_settings(encode_settings(s))
+    assert back.source is .Display
+    assert back.fps is .F30
+    assert back.res is .Uhd4k
+    assert back.theme is .Mac
+    assert back.codec is .Hevc
+    assert back.audio is .Both
+    assert back.blur is .Right
+    assert !back.show_pointer
+    assert back.out_choice is .Desktop
+    assert back.duration is .M5
+    let fallback = decode_settings("not json")
+    assert fallback.source is .Window
+    assert fallback.fps is .F60
+    assert fallback.show_pointer
+    let partial = decode_settings("{\"fps\":\"30\",\"blur\":\"bogus\"}")
+    assert partial.fps is .F30
+    assert partial.blur is .None
+}
+
+test "doctor summary covers macOS and Linux shapes" {
+    let mac = parse_doctor("{\"screen_recording\":true,\"unlocked\":true,\"hardware_h264\":true,\"hardware_hevc\":false,\"microphone\":\"authorized\"}")
+    assert mac.contains("✓ Screen Recording")
+    assert mac.contains("mic authorized")
+    let linux = parse_doctor("{\"window_capture\":false,\"hardware_h264\":true,\"desktop\":\"GNOME\"}")
+    assert linux.contains("displays only")
+    assert linux.contains("GNOME")
+    assert parse_doctor("junk").contains("failed")
+}
+
+test "windows dedupe, recents cap and size estimates" {
+    let rows: Vec<WindowRow> = []
+    rows.push(WindowRow { id: 1, app: "A", title: "", width: 10, height: 10 })
+    rows.push(WindowRow { id: 1, app: "A", title: "dup", width: 10, height: 10 })
+    rows.push(WindowRow { id: 2, app: "B", title: "", width: 10, height: 10 })
+    let deduped = dedupe_windows(rows)
+    assert deduped.len() == 2
+    assert deduped[1].id == 2
+
+    let recent: Vec<str> = []
+    let r1 = recent_push(recent, "/tmp/a.mp4")
+    let r2 = recent_push(r1, "/tmp/b.mp4")
+    let r3 = recent_push(r2, "/tmp/a.mp4")
+    assert r3.len() == 2
+    assert r3[0] == "/tmp/a.mp4"
+    assert r3[1] == "/tmp/b.mp4"
+
+    assert estimate_mb_per_min(Resolution.Hd1080, Fps.F60, Codec.H264) == 142
+    assert estimate_mb_per_min(Resolution.Hd1080, Fps.F30, Codec.H264) == 71
+    assert estimate_mb_per_min(Resolution.Uhd4k, Fps.F60, Codec.H264) == 435
+    assert estimate_mb_per_min(Resolution.Uhd4k, Fps.F60, Codec.Hevc) == 313
+    assert duration_seconds(DurationChoice.M5) == 300
+    assert reveal_program(true) == "xdg-open"
+    assert reveal_program(false) == "open"
 }

@@ -36,6 +36,10 @@ pub fn main() -> u8 {
                 return 2
             },
         }
+        if args.contains("--dry-run") {
+            std.sys.Stdio.write_out("$options\n") catch { std.sys.IoError { .. } => { return 1 } }
+            return 0
+        }
         let status = Native.cli(args[0], options)
         if args[0] != "mcp" || status != 0 { return status }
         loop {

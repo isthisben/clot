@@ -19,7 +19,13 @@ priv enum Codec { H264, Hevc }
 priv enum AudioChoice { None, System, Mic, Both }
 
 @derive(Copy, Eq)
-priv enum BlurChoice { None, Left, Top, Bottom }
+priv enum BlurChoice { None, Left, Right, Top, Bottom }
+
+@derive(Copy, Eq)
+priv enum OutChoice { Movies, Desktop, Home }
+
+@derive(Copy, Eq)
+priv enum DurationChoice { M1, M5, M10 }
 
 @derive(Copy, Eq)
 priv enum Phase { Idle, Recording, Stopping, Done, Failed }
@@ -37,6 +43,10 @@ priv enum Msg {
     SetAudio(u64)
     SetBlur(u64)
     SetPointer(u64)
+    SetOutDir(u64)
+    SetDuration(u64)
+    Doctor
+    OpenFolder
     Record
     Stop
     Poll
@@ -61,6 +71,7 @@ priv struct RecordOptions {
     audio: AudioChoice
     blur: BlurChoice
     show_pointer: bool
+    max_duration_s: u64
 }
 
 priv struct TakeResult {
@@ -132,6 +143,7 @@ priv fn record_argv(opts: RecordOptions) -> (str, Vec<str>) {
     let blur_region = match opts.blur {
         .None => ""
         .Left => "0,0,0.25,1"
+        .Right => "0.75,0,0.25,1"
         .Top => "0,0,1,0.12"
         .Bottom => "0,0.88,1,0.12"
     }
@@ -145,7 +157,7 @@ priv fn record_argv(opts: RecordOptions) -> (str, Vec<str>) {
     }
     if command == "record" {
         args.push("--duration")
-        args.push("600")
+        args.push("${opts.max_duration_s}")
     }
     args.push("--json")
     (command, args)
@@ -299,4 +311,195 @@ priv fn format_duration(seconds: f64) -> str {
 
 priv fn take_detail(result: TakeResult) -> str {
     "${result.width}×${result.height} · ${format_duration(result.duration_s)} · ${format_bytes(result.bytes)}"
+}
+
+priv fn duration_seconds(choice: DurationChoice) -> u64 {
+    match choice {
+        .M1 => 60,
+        .M5 => 300,
+        .M10 => 600,
+    }
+}
+
+// Mirrors the native encoder's average bitrate (19 Mbps at 1080p, 58 Mbps
+// at 4K, HEVC at 0.72x, halved at 30 fps), so the UI can warn about size
+// before a long take fills the disk.
+priv fn estimate_mb_per_min(res: Resolution, fps: Fps, codec: Codec) -> u64 {
+    let mbps_x100 = match res {
+        .Hd1080 => 1900u64,
+        .Uhd4k => 5800u64,
+    }
+    let scaled = match codec {
+        .H264 => mbps_x100,
+        .Hevc => mbps_x100 * 72 / 100,
+    }
+    let rate = match fps {
+        .F60 => scaled,
+        .F30 => scaled / 2,
+    }
+    rate * 3 / 40
+}
+
+priv fn dedupe_windows(rows: Vec<WindowRow>) -> Vec<WindowRow> {
+    let out: Vec<WindowRow> = []
+    for row in rows {
+        let seen = false
+        for kept in out {
+            if kept.id == row.id { seen = true }
+        }
+        if !seen {
+            out.push(WindowRow {
+                id: row.id,
+                app: row.app.clone(),
+                title: row.title.clone(),
+                width: row.width,
+                height: row.height
+            })
+        }
+    }
+    out
+}
+
+priv fn recent_push(recent: Vec<str>, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(path.clone())
+    for item in recent {
+        if item != path && out.len() < 5 {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+priv fn reveal_program(linux: bool) -> str {
+    if linux { "xdg-open" } else { "open" }
+}
+
+@derive(Copy)
+priv struct Settings {
+    source: Source
+    fps: Fps
+    res: Resolution
+    theme: ThemeChoice
+    codec: Codec
+    audio: AudioChoice
+    blur: BlurChoice
+    show_pointer: bool
+    out_choice: OutChoice
+    duration: DurationChoice
+}
+
+priv fn default_settings() -> Settings {
+    Settings {
+        source: Source.Window,
+        fps: Fps.F60,
+        res: Resolution.Hd1080,
+        theme: ThemeChoice.Blood,
+        codec: Codec.H264,
+        audio: AudioChoice.None,
+        blur: BlurChoice.None,
+        show_pointer: true,
+        out_choice: OutChoice.Movies,
+        duration: DurationChoice.M10
+    }
+}
+
+priv fn encode_settings(s: Settings) -> str {
+    let source = match s.source { .Window => "window", .Display => "display", .Demo => "demo" }
+    let fps = match s.fps { .F30 => "30", .F60 => "60" }
+    let res = match s.res { .Hd1080 => "1080p", .Uhd4k => "4k" }
+    let theme = match s.theme { .Blood => "blood", .Minimal => "minimal", .Mac => "macos" }
+    let codec = match s.codec { .H264 => "h264", .Hevc => "hevc" }
+    let audio = match s.audio { .None => "none", .System => "system", .Mic => "mic", .Both => "both" }
+    let blur = match s.blur {
+        .None => "none", .Left => "left", .Right => "right", .Top => "top", .Bottom => "bottom"
+    }
+    let pointer = if s.show_pointer { "show" } else { "hide" }
+    let out_dir = match s.out_choice { .Movies => "movies", .Desktop => "desktop", .Home => "home" }
+    let duration = match s.duration { .M1 => "60", .M5 => "300", .M10 => "600" }
+    "{\"source\":\"$source\",\"fps\":\"$fps\",\"res\":\"$res\",\"theme\":\"$theme\",\"codec\":\"$codec\",\"audio\":\"$audio\",\"blur\":\"$blur\",\"pointer\":\"$pointer\",\"out_dir\":\"$out_dir\",\"duration\":\"$duration\"}\n"
+}
+
+// Unknown or missing fields fall back to defaults, so a hand-edited or
+// older settings file can never break startup.
+priv fn decode_settings(json: str) -> Settings {
+    let s = default_settings()
+    let c = std.json.Cursor.new(json.trim())
+    let rest = c
+    if !(try rest.skip_value()).is_ok() || !rest.at_end() { return s }
+    s.source = match opt_str(c, "source") {
+        "display" => Source.Display,
+        "demo" => Source.Demo,
+        _ => Source.Window,
+    }
+    s.fps = if opt_str(c, "fps") == "30" { Fps.F30 } else { Fps.F60 }
+    s.res = if opt_str(c, "res") == "4k" { Resolution.Uhd4k } else { Resolution.Hd1080 }
+    s.theme = match opt_str(c, "theme") {
+        "minimal" => ThemeChoice.Minimal,
+        "macos" => ThemeChoice.Mac,
+        _ => ThemeChoice.Blood,
+    }
+    s.codec = if opt_str(c, "codec") == "hevc" { Codec.Hevc } else { Codec.H264 }
+    s.audio = match opt_str(c, "audio") {
+        "system" => AudioChoice.System,
+        "mic" => AudioChoice.Mic,
+        "both" => AudioChoice.Both,
+        _ => AudioChoice.None,
+    }
+    s.blur = match opt_str(c, "blur") {
+        "left" => BlurChoice.Left,
+        "right" => BlurChoice.Right,
+        "top" => BlurChoice.Top,
+        "bottom" => BlurChoice.Bottom,
+        _ => BlurChoice.None,
+    }
+    s.show_pointer = opt_str(c, "pointer") != "hide"
+    s.out_choice = match opt_str(c, "out_dir") {
+        "desktop" => OutChoice.Desktop,
+        "home" => OutChoice.Home,
+        _ => OutChoice.Movies,
+    }
+    s.duration = match opt_str(c, "duration") {
+        "60" => DurationChoice.M1,
+        "300" => DurationChoice.M5,
+        _ => DurationChoice.M10,
+    }
+    s
+}
+
+priv fn opt_bool(c: std.json.Cursor, key: str) -> bool {
+    let field = c.get_field(key) catch { std.json.Bad { .. } => .None }
+    match field {
+        .Some(value) => value.as_bool() catch { std.json.Bad { .. } => false },
+        .None => false,
+    }
+}
+
+priv fn has_field(c: std.json.Cursor, key: str) -> bool {
+    let field = c.get_field(key) catch { std.json.Bad { .. } => .None }
+    field.is_some()
+}
+
+// One-line summary of `clot doctor --json` for either backend.
+priv fn parse_doctor(json: str) -> str {
+    let c = std.json.Cursor.new(json.trim())
+    let rest = c
+    if !(try rest.skip_value()).is_ok() || !rest.at_end() {
+        return "Doctor check failed: could not read the result."
+    }
+    if has_field(c, "screen_recording") {
+        let screen = if opt_bool(c, "screen_recording") { "✓ Screen Recording" } else { "! Screen Recording off" }
+        let unlocked = if opt_bool(c, "unlocked") { "✓ unlocked" } else { "! session locked" }
+        let h264 = if opt_bool(c, "hardware_h264") { "✓ hardware H.264" } else { "! no hardware H.264" }
+        let hevc = if opt_bool(c, "hardware_hevc") { "✓ HEVC" } else { "· no HEVC" }
+        let mic = opt_str(c, "microphone")
+        "Doctor: $screen · $unlocked · $h264 · $hevc · mic $mic"
+    } else if has_field(c, "window_capture") {
+        let capture = if opt_bool(c, "window_capture") { "✓ window capture" } else { "! displays only" }
+        let h264 = if opt_bool(c, "hardware_h264") { "✓ hardware H.264" } else { "· H.264 on CPU" }
+        let desktop = opt_str(c, "desktop")
+        "Doctor: $capture · $h264 · $desktop"
+    } else {
+        "Doctor check failed: unexpected result."
+    }
 }

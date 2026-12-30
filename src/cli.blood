@@ -25,6 +25,7 @@ priv fn usage() -> str {
       --remember         Linux: save this choice of source for --again
       --again            Linux: reuse the source saved with --remember
       --no-pointer       Hide the pointer and disable click effects
+      --dry-run          Validate and print the resolved options, record nothing
       --json             Print a machine-readable result
       Value options also accept --flag=value, for example --fps=30.
 
@@ -39,6 +40,42 @@ priv fn usage() -> str {
 }
 
 priv struct Usage { why: str }
+
+priv fn edit_distance(a: str, b: str) -> u64 {
+    let prev: Vec<u64> = []
+    for j in 0..=b.len() { prev.push(j) }
+    for i in 1..=a.len() {
+        let cur: Vec<u64> = [i]
+        for j in 1..=b.len() {
+            let cost = if a.byte(i - 1) == b.byte(j - 1) { 0u64 } else { 1u64 }
+            let best = prev[j] + 1
+            if cur[j - 1] + 1 < best { best = cur[j - 1] + 1 }
+            if prev[j - 1] + cost < best { best = prev[j - 1] + cost }
+            cur.push(best)
+        }
+        prev = cur
+    }
+    prev[b.len()]
+}
+
+// A typo'd flag should point at the flag the user meant, not just fail.
+priv fn flag_hint(flag: str) -> str {
+    if !flag.starts_with("--") { return "" }
+    let known = ["--window", "--display", "--fps", "--res", "--theme", "--codec",
+                 "--audio", "--mic", "--blur", "--out", "--duration", "--remember",
+                 "--again", "--no-pointer", "--dry-run", "--json",
+                 "--allow-window", "--allow-app", "--output-dir"]
+    let best = ""
+    let best_distance = 3u64
+    for candidate in known {
+        let distance = edit_distance(flag, candidate)
+        if distance < best_distance {
+            best_distance = distance
+            best = candidate.clone()
+        }
+    }
+    if best.is_empty() { "" } else { "; did you mean '$best'?" }
+}
 
 // Emit a JSON object so both interfaces pass through the same native validator.
 // Never splice a title, path or string-valued argument directly into JSON.
@@ -74,14 +111,14 @@ priv fn parse(args: Vec<str>) -> str fails { Usage } {
         let ok = match flag {
             "--display" | "--window" | "--no-pointer" => record,
             "--again" | "--remember" => record || server,
-            "--duration" | "--fps" | "--theme" | "--res" | "--codec" | "--out" | "--audio" | "--blur" => movie,
+            "--duration" | "--fps" | "--theme" | "--res" | "--codec" | "--out" | "--audio" | "--blur" | "--dry-run" => movie,
             "--allow-app" | "--allow-window" | "--output-dir" => server,
             "--json" => !server,
             _ => false,
         }
-        if !ok { fail Usage { why: "unexpected '$flag' for $cmd" } }
+        if !ok { fail Usage { why: "unexpected '$flag' for $cmd${flag_hint(flag)}" } }
         let boolean = flag == "--display" || flag == "--json" || flag == "--no-pointer" ||
-            flag == "--again" || flag == "--remember"
+            flag == "--again" || flag == "--remember" || flag == "--dry-run"
         if boolean && inline.is_some() { fail Usage { why: "$flag does not take a value" } }
         if flag == "--blur" {
             if blur.len() == 8 { fail Usage { why: "at most 8 --blur regions are allowed" } }
@@ -246,4 +283,19 @@ test "saving a source is its own choice" {
     assert (parse(["mcp", "--again", "--remember"]) ?? "!") == "{\"again\":true,\"remember\":true}"
     assert (try parse(["record", "--again", "--remember"])).is_err()
     assert (try parse(["demo", "--remember"])).is_err()
+}
+
+test "typos suggest the intended flag and dry-run resolves options" {
+    assert flag_hint("--fsp") == "; did you mean '--fps'?"
+    assert flag_hint("--widnow") == "; did you mean '--window'?"
+    assert flag_hint("--them") == "; did you mean '--theme'?"
+    assert flag_hint("--xyzzy") == ""
+    assert flag_hint("record") == ""
+    assert edit_distance("--fps", "--fps") == 0
+    assert edit_distance("--fsp", "--fps") == 2
+    let s = parse(["record", "--window", "Safari", "--dry-run", "--json"])?
+    assert std.json.Cursor.new(s).field("dry-run")?.as_bool()? == true
+    assert (try parse(["mcp", "--dry-run"])).is_err()
+    assert (try parse(["record", "--dry-run=yes"])).is_err()
+    assert (try parse(["doctor", "--dry-run"])).is_err()
 }
