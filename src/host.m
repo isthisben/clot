@@ -365,6 +365,10 @@ static int Human(NSString *op, NSDictionary *args) {
     if (listing)
         r = List(NO, NO);
     else {
+        // Finish a take on terminal disconnect, but respect nohup's inherited SIG_IGN.
+        struct sigaction hup;
+        if (sigaction(SIGHUP, NULL, &hup) == 0 && hup.sa_handler == SIG_DFL)
+            signal(SIGHUP, Interrupt);
         r = Start(args, NO, [op isEqual:@"demo"]);
         if (active) {
             if (!json)

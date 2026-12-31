@@ -59,23 +59,33 @@ with Fixture() as window:
                 "--res", "4k", "--codec", "hevc", "--out", root / "4k.mp4")
     assert by_id["width"] == 3840 and by_id["input"] in ("event_tap", "mouse_counter")
     verify("CLI ID, live mouse observer, 4K HEVC", by_id, 60, True)
-    ctrl = root / "interrupt.mp4"
-    proc = sp.Popen([BIN, "record", "--window", str(window.wid), "--out", ctrl], stdout=sp.PIPE, stderr=sp.PIPE)
-    try:
-        assert select.select([proc.stderr], [], [], 10)[0]
-        ready = proc.stderr.readline()
-        assert b"Ctrl-C" in ready, ready
-        time.sleep(1.05)
-        proc.send_signal(signal.SIGINT)
-        out, err = proc.communicate(timeout=10)
-        assert proc.returncode == 0 and b"encode fps" in out and str(ctrl).encode() in out, (out, err)
-        checks["Ctrl-C"] = dict(decode=inspect(ctrl), playback=play(ctrl))
-        assert checks["Ctrl-C"]["decode"]["decoded"] >= 50
-        print("ok • Ctrl-C finalization and human summary", flush=True)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait(timeout=10)
+
+    def interrupt_take(sig, label, target):
+        proc = sp.Popen([BIN, "record", "--window", str(window.wid), "--out", target], stdout=sp.PIPE, stderr=sp.PIPE)
+        try:
+            assert select.select([proc.stderr], [], [], 10)[0]
+            ready = proc.stderr.readline()
+            assert b"Ctrl-C" in ready, ready
+            time.sleep(1.05)
+            proc.send_signal(sig)
+            if sig == signal.SIGHUP and signal.getsignal(sig) == signal.SIG_IGN:
+                # Under nohup the child inherits SIG_IGN. It should keep recording.
+                time.sleep(.5)
+                assert proc.poll() is None
+                proc.send_signal(signal.SIGTERM)
+                label = "ignored SIGHUP then SIGTERM"
+            out, err = proc.communicate(timeout=10)
+            assert proc.returncode == 0 and b"encode fps" in out and str(target).encode() in out, (out, err)
+            checks[label] = dict(decode=inspect(target), playback=play(target))
+            assert checks[label]["decode"]["decoded"] >= 50
+            print(f"ok • {label} finalization and human summary", flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+    interrupt_take(signal.SIGINT, "Ctrl-C", root / "interrupt.mp4")
+    interrupt_take(signal.SIGHUP, "SIGHUP", root / "hangup.mp4")
 
     with Client("--output-dir", root, "--allow-window", str(window.wid)) as c:
         approved = c.call("list_windows")["windows"]
