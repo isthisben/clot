@@ -2,11 +2,25 @@
 from array import array
 import math
 from pathlib import Path
+import subprocess
 import wave
 import tempfile
 from common import BUILD, inspect, play, run
 
 root = Path(tempfile.mkdtemp(prefix="media-", dir=BUILD))
+run(BUILD / "exclusive-test", root)
+print("ok • exclusive move on APFS", flush=True)
+for fs, name, size in [("ExFAT", "clot-exfat", "16m"), ("MS-DOS FAT32", "clot-fat32", "64m")]:
+    image, mount = root / f"{name}.dmg", root / name
+    mount.mkdir()
+    run("hdiutil", "create", "-size", size, "-fs", fs, "-volname", name, image)
+    try:
+        run("hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image)
+        run(BUILD / "exclusive-test", mount)
+        print(f"ok • exclusive move on {fs}", flush=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", mount], capture_output=True)
+        image.unlink(missing_ok=True)
 result = run(BUILD / "render-test", root, check=False)
 assert result.returncode == 0, result.stderr.decode()
 print(result.stdout.decode(), end="")

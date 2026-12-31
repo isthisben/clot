@@ -51,7 +51,10 @@ test: release check .build/motion
 .build/mix-test: tests/mix.m src/audio.m src/audio.h src/clot.h | .build
 	$(CC) $(OBJC) $(filter %.m,$^) $(NATIVE) -o $@
 
-test-media: .build/render-test .build/inspect .build/play .build/mix-test
+.build/exclusive-test: tests/exclusive.c src/exclusive.h | .build
+	$(CC) -std=c17 -Wall -Wextra -Werror $< -o $@
+
+test-media: .build/render-test .build/inspect .build/play .build/mix-test .build/exclusive-test
 	python3 tests/media.py
 
 test-clients: release | .build

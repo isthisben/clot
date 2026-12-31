@@ -1,4 +1,5 @@
 #import "audio.h"
+#import "exclusive.h"
 #import <stdatomic.h>
 #import <AVFoundation/AVFoundation.h>
 #import <sys/stat.h>
@@ -291,14 +292,14 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
         return;
     }
     // The movie has passed verification. A late filename collision should
-    // cost neither writer its work. Both renames are exclusive and atomic.
+    // cost neither writer its work. Both moves refuse to replace a file.
     const char *source = _temp.fileSystemRepresentation;
     BOOL protected = chmod(source, 0600) == 0;
-    if (protected && !renamex_np(source, _settings.path.fileSystemRepresentation, RENAME_EXCL)) return;
+    if (protected && !MoveExclusive(source, _settings.path.fileSystemRepresentation)) return;
     NSString *name = [NSString stringWithFormat:@"clot-recovered-%@.mp4", NSUUID.UUID.UUIDString];
     NSString *alternate =
         [_settings.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
-    if (protected && !renamex_np(source, alternate.fileSystemRepresentation, RENAME_EXCL)) {
+    if (protected && !MoveExclusive(source, alternate.fileSystemRepresentation)) {
         _settings.path = alternate;
         return;
     }
