@@ -147,6 +147,19 @@ The last command opens a small kinetic design tool, changes the geometry and
 ink, and expands the preview. It records that real AppKit window for ten seconds
 through the same capture pipeline. The scripted clicks stay inside the demo.
 
+For a smaller walkthrough on a Mac with hardware HEVC, try 30 fps at 1080p.
+For a recording you plan to share with someone whose player may lack HEVC,
+use H.264. To compare the two, record the same ten seconds of motion in
+the same window (replace `612` with an ID from `clot windows`):
+
+```sh
+clot record --window 612 --duration 10 --res 1080p --fps 30 --codec hevc --out compact.mp4
+clot record --window 612 --duration 10 --res 1080p --fps 30 --codec h264 --out compatible.mp4
+ls -lh compact.mp4 compatible.mp4
+```
+
+For fast scrolling, try `--fps 60` and compare motion and file size again.
+
 | Option | Behavior |
 | --- | --- |
 | `--window NAME_OR_ID` | Select an ID, app, bundle ID or title. On Mac, digits match an ID first, then an exact name or title. Ambiguous names require an ID. |
