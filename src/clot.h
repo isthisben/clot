@@ -89,6 +89,8 @@ BOOL HardwareAvailable(BOOL hevc);
 @property (nonatomic, readonly) AudioMix *sound;
 - (void)flushAudio;
 @property (atomic, copy) NSString *failure;
+@property (nonatomic, readonly) NSString *stagingPath;
+@property (readonly) BOOL stoppedForSpace;
 @property (readonly) NSInteger submitted;
 @property (readonly) NSInteger written;
 @property (readonly) BOOL hardware;

@@ -447,7 +447,10 @@ static CGEventRef Click(CGEventTapProxy proxy, CGEventType type, CGEventRef even
     else if (_failure)
         _summary[@"warning"] = _failure;
     [_movie finish];
-    if (_movie.failure) return Problem(_movie.failure);
+    if (_movie.failure) {
+        if (_movie.stagingPath) return @{@"error" : _movie.failure, @"staging_path" : _movie.stagingPath};
+        return Problem(_movie.failure);
+    }
     if (![_settings.path isEqual:_summary[@"path"]]) {
         _summary[@"requested_path"] = _summary[@"path"];
         _summary[@"path"] = _settings.path;
@@ -466,6 +469,11 @@ static CGEventRef Click(CGEventTapProxy proxy, CGEventType type, CGEventRef even
             else if ((_settings.audio & AudioSystem) && [captured[@"system"] longLongValue] < minimum)
                 _summary[@"warning"] = @"System audio samples were missing. Gaps were filled with silence.";
         }
+    }
+    if (_movie.stoppedForSpace) {
+        NSString *warning = @"Stopped early to leave disk space for finishing the recording.";
+        if (_summary[@"warning"]) warning = [warning stringByAppendingFormat:@" %@", _summary[@"warning"]];
+        _summary[@"warning"] = warning;
     }
     double capSpan = _lastSource - _firstSource, encSpan = _movie.lastOutput - _movie.firstOutput;
     NSNumber *bytes = [NSFileManager.defaultManager attributesOfItemAtPath:_settings.path

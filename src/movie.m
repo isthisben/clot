@@ -1,8 +1,31 @@
 #import "audio.h"
 #import <stdatomic.h>
 #import <AVFoundation/AVFoundation.h>
+#import <errno.h>
+#import <sys/mount.h>
 #import <sys/stat.h>
 #import <unistd.h>
+
+static uint64_t StagingBytes(NSString *directory) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    uint64_t size = 0;
+    for (NSString *entry in [files contentsOfDirectoryAtPath:directory error:NULL]) {
+        NSString *path = [directory stringByAppendingPathComponent:entry];
+        NSDictionary *info = [files attributesOfItemAtPath:path error:NULL];
+        if ([info.fileType isEqual:NSFileTypeRegular]) size += info.fileSize;
+    }
+    return size;
+}
+
+static BOOL OutOfSpace(NSError *error) {
+    for (; error; error = error.userInfo[NSUnderlyingErrorKey]) {
+        if (([error.domain isEqual:AVFoundationErrorDomain] && error.code == AVErrorDiskFull) ||
+            ([error.domain isEqual:NSPOSIXErrorDomain] && error.code == ENOSPC) ||
+            ([error.domain isEqual:NSCocoaErrorDomain] && error.code == NSFileWriteOutOfSpaceError))
+            return YES;
+    }
+    return NO;
+}
 
 // A hardware request alone is insufficient. Verify the selected encoder after
 // preparation, both in doctor and in every real session.
@@ -61,6 +84,7 @@ BOOL HardwareAvailable(BOOL hevc) {
     NSString *_privateDir;
     NSURL *_temp;
     double _sentAt[64];
+    double _nextSpaceCheck;
 }
 
 - (void)receive:(CMSampleBufferRef)sample status:(OSStatus)status flags:(VTEncodeInfoFlags)flags {
@@ -158,8 +182,25 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
     return self;
 }
 
+- (BOOL)runningOutOfSpace {
+    double now = Now();
+    if (!_submitted || now < _nextSpaceCheck) return NO;
+    _nextSpaceCheck = now + .25;
+    struct statfs volume;
+    if (statfs(_privateDir.fileSystemRepresentation, &volume)) return NO;
+    uint64_t available = volume.f_bavail * volume.f_bsize;
+    uint64_t staged = StagingBytes(_privateDir);
+    // The fast-start mux can hold the staged movie and the final file at once.
+    // Leave a margin for queued samples and the next capacity check.
+    return staged && available <= staged + 8 * 1024 * 1024;
+}
+
 - (BOOL)append:(BOOL (^)(CVPixelBufferRef))paint {
-    if (self.failure) return NO;
+    if (self.failure || _stoppedForSpace) return NO;
+    if ([self runningOutOfSpace]) {
+        _stoppedForSpace = YES;
+        return NO;
+    }
     @synchronized(self) {
         if (_submitted - _written >= 64) {
             self.failure = @"Encoder queue full.";
@@ -245,6 +286,20 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
     return r.status == AVAssetReaderStatusCompleted && n == _written;
 }
 
+- (void)retainOutOfSpaceFiles {
+    if (_writer.status != AVAssetWriterStatusFailed || !OutOfSpace(_writer.error)) return;
+    // AVAssetWriter can remove a temporary sidecar when released. Only report
+    // files that remain afterward, without treating them as a finished movie.
+    _track = nil;
+    _writer = nil;
+    NSDictionary *output = [NSFileManager.defaultManager attributesOfItemAtPath:_temp.path error:NULL];
+    if (_written && [output.fileType isEqual:NSFileTypeRegular] && output.fileSize) {
+        _stagingPath = _privateDir;
+        _privateDir = nil;
+    } else
+        self.failure = [self.failure stringByAppendingString:@"\nNo recording file could be saved."];
+}
+
 - (void)finish {
     if (_vt) {
         OSStatus rc = VTCompressionSessionCompleteFrames(_vt, kCMTimeInvalid);
@@ -253,6 +308,7 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
     }
     if (!_written || _written != _submitted || self.failure) {
         self.failure = self.failure ?: @"Incomplete sample count.";
+        [self retainOutOfSpaceFiles];
         if (_writer.status == AVAssetWriterStatusWriting) [_writer cancelWriting];
         return;
     }
@@ -271,6 +327,7 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
         }
         if (_sound.written != end) {
             self.failure = self.failure ?: _writer.error.localizedDescription ?: @"Audio writer stalled.";
+            [self retainOutOfSpaceFiles];
             if (_writer.status == AVAssetWriterStatusWriting) [_writer cancelWriting];
             return;
         }
@@ -284,6 +341,7 @@ static void Encoded(void *ref, void *token, OSStatus status, VTEncodeInfoFlags f
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)) ||
         _writer.status != AVAssetWriterStatusCompleted) {
         self.failure = _writer.error.localizedDescription ?: @"Mux timeout.";
+        [self retainOutOfSpaceFiles];
         return;
     }
     if (![self validTimeline]) {

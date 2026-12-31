@@ -227,6 +227,12 @@ If the destination becomes read-only, the verified movie can remain in its
 private staging folder. Paste the reported path into Finder’s **Go to Folder**
 dialog to open it.
 
+On macOS, clot can stop early with a warning to leave room to finish a
+playable file. If the volume fills before it can finish, the result is an
+error. When unfinished files remain, clot prints their directory and
+includes it as `staging_path` in JSON and MCP results. Those files may
+be unplayable.
+
 ## Give an agent a camera
 
 Register clot with [Codex](https://developers.openai.com/codex/mcp/).

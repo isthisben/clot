@@ -1,7 +1,10 @@
 #import "../src/clot.h"
 #import "../src/motion.h"
+#import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <assert.h>
+#import <sys/mount.h>
+#import <unistd.h>
 
 // This isolated test uses generated patches, never WindowServer. Its outputs
 // live in .build and cannot serve as capture or throughput evidence.
@@ -207,8 +210,105 @@ static void CheckExclusiveSave(NSString *dir, Renderer *r, CVPixelBufferRef src)
     }
 }
 
+static BOOL PaintTiles(CVPixelBufferRef buffer, uint32_t frame) {
+    if (CVPixelBufferLockBaseAddress(buffer, 0)) return NO;
+    size_t width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer);
+    size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+    uint8_t *base = CVPixelBufferGetBaseAddress(buffer);
+    for (size_t y = 0; y < height; y += 8) {
+        uint32_t *row = (uint32_t *)(base + y * stride);
+        for (size_t x = 0; x < width; x += 8) {
+            uint32_t tile = (uint32_t)((y / 8) * (width / 8) + x / 8);
+            uint32_t color = ((tile + 1) * 0x9e3779b9u) ^ ((frame + 1) * 0x85ebca6bu);
+            color = (color ^ (color >> 16)) * 0x7feb352du;
+            color = 0xff000000u | ((color ^ (color >> 15)) & 0xffffffu);
+            for (size_t dx = 0; dx < 8; dx++) row[x + dx] = color;
+        }
+        for (size_t dy = 1; dy < 8; dy++) memcpy(base + (y + dy) * stride, row, width * sizeof *row);
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, 0);
+    return YES;
+}
+
+@interface OutOfSpaceWriter : NSObject
+@end
+
+@implementation OutOfSpaceWriter
+- (AVAssetWriterStatus)status {
+    return AVAssetWriterStatusFailed;
+}
+- (NSError *)error {
+    return [NSError errorWithDomain:AVFoundationErrorDomain code:AVErrorDiskFull userInfo:nil];
+}
+@end
+
+static void CheckFailedOutput(NSString *dir) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *folder = [dir stringByAppendingPathComponent:@"failed-writes"];
+    assert([files createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:NULL]);
+    for (int hasData = 0; hasData < 2; hasData++) {
+        NSString *staging = nil, *reportedPath = nil, *output = nil;
+        @autoreleasepool {
+            Settings *s = [Settings new];
+            s.width = 1920;
+            s.height = 1080;
+            s.fps = 60;
+            s.path = [folder stringByAppendingPathComponent:@"take.mp4"];
+            Movie *m = [[Movie alloc] initWithSettings:s];
+            assert(!m.failure);
+            // Some system writers leave a partial movie after ENOSPC, others
+            // leave an empty file. Exercise both post-failure states.
+            [m setValue:[OutOfSpaceWriter new] forKey:@"writer"];
+            [m setValue:@1 forKey:@"written"];
+            m.failure = @"Disk Full";
+            staging = [m valueForKey:@"privateDir"];
+            output = [staging stringByAppendingPathComponent:@"take.mp4"];
+            NSData *bytes = hasData ? [@"partial" dataUsingEncoding:NSUTF8StringEncoding] : NSData.data;
+            assert([bytes writeToFile:output options:0 error:NULL]);
+            [m finish];
+            assert(m.failure && ![files fileExistsAtPath:s.path]);
+            reportedPath = m.stagingPath;
+        }
+        if (hasData)
+            assert([reportedPath isEqual:staging] && [files attributesOfItemAtPath:output error:NULL].fileSize);
+        else
+            assert(!reportedPath && ![files fileExistsAtPath:staging]);
+    }
+}
+
+static int CheckLowSpace(NSString *dir) {
+    struct statfs volume;
+    assert(!statfs(dir.fileSystemRepresentation, &volume));
+    assert(volume.f_blocks * volume.f_bsize <= 80 * 1024 * 1024);
+    Settings *s = [Settings new];
+    s.width = 2048;
+    s.height = 1152;
+    s.fps = 60;
+    s.path = [dir stringByAppendingPathComponent:@"take.mp4"];
+    Movie *m = [[Movie alloc] initWithSettings:s];
+    assert(m.hardware && !m.failure);
+    const int limit = 960;
+    for (int frame = 0; frame < limit; frame++) {
+        if (![m append:^BOOL(CVPixelBufferRef dst) {
+                return PaintTiles(dst, (uint32_t)frame);
+            }])
+            break;
+        usleep(14000);
+    }
+    [m finish];
+    if (m.failure) {
+        fprintf(stderr, "%s\n", m.failure.UTF8String);
+        return 1;
+    }
+    assert(m.stoppedForSpace && m.written > 0 && m.written < limit && m.written == m.submitted);
+    CheckFailedOutput(dir);
+    printf("%ld\n", m.written);
+    return 0;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1], "--low-space")) return CheckLowSpace(@(argv[2]));
         assert(argc == 2);
         PrepareApp();
         Renderer *r = [Renderer new];

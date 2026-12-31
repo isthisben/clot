@@ -377,9 +377,12 @@ static int Human(NSString *op, NSDictionary *args) {
     }
     if (json)
         PrintJSON(r);
-    else if (r[@"error"])
+    else if (r[@"error"]) {
         fprintf(stderr, "clot: %s\n", [r[@"error"] UTF8String]);
-    else if (listing) {
+        if (r[@"staging_path"])
+            fprintf(stderr, "clot: Unfinished recording files are at %s. They may not be playable.\n",
+                    [r[@"staging_path"] UTF8String]);
+    } else if (listing) {
         printf("%-9s %-22s %-13s %s\n", "ID", "APP", "SIZE (pt)", "TITLE");
         for (NSDictionary *row in r[@"windows"]) {
             NSString *size = [NSString stringWithFormat:@"%@×%@", row[@"width"], row[@"height"]];
