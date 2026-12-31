@@ -61,7 +61,7 @@ struct Render::Impl {
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
     GraphicsCaptureSession session{nullptr};
-    std::shared_ptr<std::atomic<bool>> ended = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<StopSignal> ended = std::make_shared<StopSignal>();
     winrt::Windows::Graphics::SizeInt32 size{};
 
     Impl(HWND window, int w, int h) {
@@ -80,7 +80,7 @@ struct Render::Impl {
         else
             check_hresult(factory->CreateForMonitor(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), iid,
                                                     winrt::put_abi(item)));
-        item.Closed([flag = ended](auto &&, auto &&) { *flag = true; });
+        item.Closed([signal = ended](auto &&, auto &&) { signal->request(); });
         size = item.Size();
         pool = Direct3D11CaptureFramePool::CreateFreeThreaded(device, format, 3, size);
         session = pool.CreateCaptureSession(item);
@@ -215,8 +215,8 @@ Render::~Render() = default;
 int Render::poll() {
     return p->poll();
 }
-bool Render::closed() const {
-    return *p->ended;
+std::shared_ptr<StopSignal> Render::closeSignal() const {
+    return p->ended;
 }
 int Render::width() const {
     return p->src.w;

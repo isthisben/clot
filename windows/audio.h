@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -11,7 +12,7 @@ class Audio {
   public:
     Audio(const std::wstring &mode, DWORD processId);
     ~Audio();
-    std::chrono::steady_clock::time_point start();
+    std::chrono::steady_clock::time_point start(std::function<bool()> sourceClosed);
     // Silence from this sample frame onwards, including already queued PCM.
     void stopAt(int64_t frame);
     // Read consecutive frames of interleaved stereo PCM at 48 kHz. Allow

@@ -148,11 +148,18 @@ Json record(Settings s, Control &control) {
     DWORD pid = demo ? GetCurrentProcessId() : s.window.pid;
     if (!s.display && !validWindow(window, pid)) throw std::runtime_error("Window no longer available.");
     auto source = std::make_unique<Render>(window, w, h);
-    if (!s.display && !validWindow(window, pid)) throw std::runtime_error("Window closed before capture.");
+    auto closed = source->closeSignal();
+    // The capture thread may be busy encoding when the HWND goes away.
+    // Let the WASAPI worker mark the same cutoff if it notices first.
+    auto sourceClosed = [window, pid, closed] {
+        if (window && !validWindow(window, pid)) closed->request();
+        return bool(*closed);
+    };
+    if (sourceClosed()) throw std::runtime_error("Window closed before capture.");
     auto waiting = Clock::now();
     while (!source->poll()) {
         if (interrupted || control.stop) throw std::runtime_error("Cancelled before start.");
-        if (source->closed() || since(waiting) > 5)
+        if (sourceClosed() || since(waiting) > 5)
             throw std::runtime_error("No complete window frame after 5 seconds.");
         Sleep(2);
     }
@@ -164,20 +171,17 @@ Json record(Settings s, Control &control) {
     int frames = 0, fresh = 0, captured = 1, late = 0;
     double lastSource = 0, maxGap = 0, lastCheck = -1;
     double firstEncoded = 0, lastEncoded = 0;
-    auto start = audio ? audio->start() : Clock::now();
+    auto start = audio ? audio->start(sourceClosed) : Clock::now();
 
-    while (!interrupted && !control.stop) {
+    auto stopping = [&] { return interrupted || control.stop || sourceClosed(); };
+    for (;;) {
         indicator->pump();
-        if (interrupted || control.stop) break;
+        if (stopping()) break;
         double t = frames * dt, elapsed = since(start);
         if (elapsed - lastCheck >= .1) {
             lastCheck = elapsed;
             if (!unlocked()) {
                 warning = "The screen was locked.";
-                break;
-            }
-            if (source->closed() || (!s.display && !validWindow(window, pid))) {
-                warning = "Source closed or minimized.";
                 break;
             }
         }
@@ -200,8 +204,7 @@ Json record(Settings s, Control &control) {
             // without shifting any later output deadlines. Don't wait on
             // idle windows or when we are already behind schedule.
             const double deadline = t + std::min(.006, .36 * dt);
-            while (!received && frames && elapsed - lastSource < .065 && elapsed < deadline &&
-                   !control.stop && !interrupted) {
+            while (!received && frames && elapsed - lastSource < .065 && elapsed < deadline && !stopping()) {
                 Sleep(1);
                 received = source->poll();
                 elapsed = since(start);
@@ -210,12 +213,14 @@ Json record(Settings s, Control &control) {
             warning = "Windows stopped sharing this source.";
             break;
         }
+        if (stopping()) break;
         if (received) {
             captured += received;
             maxGap = std::max(maxGap, elapsed - lastSource);
             lastSource = elapsed;
         }
         if (!frames || received) fresh++;
+        size_t batch = 0;
         if (demo) {
             float x, y;
             bool click = false;
@@ -228,10 +233,12 @@ Json record(Settings s, Control &control) {
             control.acceptingCues = !limit || frames + 1 < limit;
             for (auto cue : control.cues)
                 cam.cue(t, cue.x, cue.y, cue.click);
+            batch = control.cues.size();
             control.cues.clear();
         }
         Scene scene = cam.advance(s, *source, w, h, t);
         movie.frame(frames, scene, *source);
+        if (batch) control.readyCues += batch;
         lastEncoded = since(start);
         if (!frames) {
             firstEncoded = lastEncoded;
@@ -245,7 +252,10 @@ Json record(Settings s, Control &control) {
     }
 
     control.stop.request();
-    auto stopped = std::min(control.stop.at.load(), interrupted.at.load());
+    // WASAPI can keep receiving sound from the process after its window closes.
+    auto closedAt = closed->at.load();
+    auto stopped = std::min({control.stop.at.load(), interrupted.at.load(), closedAt});
+    if (stopped == closedAt && warning.empty()) warning = "Source closed or minimized.";
     if (!frames) throw std::runtime_error(warning.empty() ? "Cancelled before first frame." : warning);
     Json result;
     auto num = [&](auto key, double value) {

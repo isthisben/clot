@@ -71,6 +71,7 @@ struct Control {
         bool click;
     };
     std::vector<Cue> cues;
+    std::atomic<size_t> readyCues{0}; // submitted to the movie, waiting for an MCP reply
 };
 extern StopSignal interrupted;
 void validate(Settings &settings); // resolves output path, throws on invalid options, including collisions

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <future>
+#include <queue>
 #include <thread>
 
 namespace {
@@ -277,6 +278,13 @@ struct Server {
     std::future<hstring> worker;
     Json completed{nullptr};
     IJsonValue pending{nullptr};
+    // Keep JSON-RPC IDs on the server thread. The recorder only reports how
+    // many cues made it into a submitted frame, in the same order.
+    struct CueReply {
+        IJsonValue id;
+        bool click;
+    };
+    std::queue<CueReply> cueReplies;
     hstring recordingId;
     bool demo = false;
     unsigned clicks = 0;
@@ -303,6 +311,17 @@ struct Server {
 
     Json poll() {
         if (worker.valid() && worker.wait_for(0ms) == std::future_status::ready) finish();
+        if (!cueReplies.empty()) {
+            bool ready = control->readyCues != 0;
+            if (!ready && worker.valid()) return nullptr;
+            auto [id, click] = cueReplies.front();
+            cueReplies.pop();
+            if (!ready) return toolReply(id, problem(L"Recording ended before the cue reached a frame."));
+            --control->readyCues;
+            Json result;
+            result.SetNamedValue(L"clicks", num(click ? ++clicks : clicks));
+            return toolReply(id, result);
+        }
         if (!worker.valid() && pending) {
             auto id = std::exchange(pending, nullptr);
             return toolReply(id, completed);
@@ -311,7 +330,8 @@ struct Server {
     }
 
     Json begin(const Json &args, bool once, const IJsonValue &id) {
-        if (worker.valid() || pending) return problem(L"A recording is already active.");
+        if (worker.valid() || pending || !cueReplies.empty())
+            return problem(L"A recording is already active.");
         auto s = options(args, once, scope);
         recordingId = hstring(newId());
         control = std::make_unique<Control>();
@@ -352,16 +372,13 @@ struct Server {
             auto x = args.GetNamedNumber(L"x"), y = args.GetNamedNumber(L"y");
             if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return problem(L"Expected normalized x and y.");
             bool click = name == L"click_cue";
-            {
-                std::lock_guard guard(control->lock);
-                if (!control->acceptingCues || control->stop || interrupted)
-                    return problem(L"No more frames can accept cues.");
-                if (control->cues.size() >= 1024) return problem(L"Too many pending cues.");
-                control->cues.push_back({x, y, click});
-            }
-            Json result;
-            result.SetNamedValue(L"clicks", num(click ? ++clicks : clicks));
-            return result;
+            std::lock_guard guard(control->lock);
+            if (!control->acceptingCues || control->stop || interrupted)
+                return problem(L"No more frames can accept cues.");
+            if (cueReplies.size() >= 1024) return problem(L"Too many pending cues.");
+            control->cues.push_back({x, y, click});
+            cueReplies.push({id, click});
+            return nullptr;
         }
         return begin(args, name == L"record_demo", id);
     }
@@ -477,11 +494,16 @@ int serve(Server &server) {
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     bool pipe = GetFileType(in) == FILE_TYPE_PIPE;
     std::string line;
+    auto flush = [&] {
+        while (auto response = server.poll())
+            if (!send(response)) return false;
+        return true;
+    };
     while (!interrupted) {
-        if (!send(server.poll())) return 1;
+        if (!flush()) return 1;
         char buffer[4096];
         DWORD count = sizeof(buffer);
-        // Defer record_demo replies even if a client stalls mid-line.
+        // Keep deferred replies moving even if a client stalls mid-line.
         if (pipe) {
             DWORD available;
             if (!PeekNamedPipe(in, nullptr, 0, nullptr, &available, nullptr)) break;
@@ -499,7 +521,7 @@ int serve(Server &server) {
             }
             if (!line.empty() && line != "\r" && !send(server.rpc(line))) return 1;
             line.clear();
-            if (!send(server.poll())) return 1;
+            if (!flush()) return 1;
         }
     }
     return 0;

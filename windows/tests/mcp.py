@@ -57,14 +57,14 @@ def tone_fixture(ready, stop):
         winsound.PlaySound(str(tone), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
         try:
             fixture(ready, stop)
+            # Keep the process audible after the test window has closed.
+            ready.send(time.perf_counter())
+            time.sleep(.5)
         finally:
             winsound.PlaySound(None, 0)
 
 
-def check_audio(c, hwnd):
-    c.call("start_recording", {"window_id": hwnd, "fps": 1, "audio": "system"})
-    time.sleep(.3)
-    take = c.call("stop_recording")
+def check_audio(take):
     assert take["frames"] == 1, take
     cutoff = int(take["record_s"] * 48000)
     assert 0 < take["audio_frames"]["system"] <= cutoff, take
@@ -77,7 +77,7 @@ def check_audio(c, hwnd):
     print(f"Verified 1 fps audio stop at {cutoff} samples and silence through the end of the frame.")
 
 
-def check(binary, folder, hwnd, audio):
+def check(binary, folder, hwnd, close_window):
     common.BIN = binary
     options = ["--output-dir", folder]
     with Client(*options) as c:
@@ -121,8 +121,30 @@ def check(binary, folder, hwnd, audio):
             c.call(cue, {"x": .25, "y": .75}, fail=True)
         last = c.call("stop_recording")
         assert last["frames"] == 1 and last["clicks"] == last["pointer_frames"] == 0
-        if audio:
-            check_audio(c, hwnd)
+
+        # Stop as soon as the click is acknowledged, with no extra sleep.
+        slow = {"window_id": hwnd, "duration": 2, "fps": 1}
+        c.call("start_recording", slow)
+        click = c.call("click_cue", {"x": .25, "y": .75})
+        take = c.call("stop_recording")
+        assert click["clicks"] == take["clicks"] == 1, (click, take)
+        assert take["frames"] == 2 and take["pointer_frames"] == 1, take
+
+        # A pipelined stop must still be served while the next frame is due.
+        c.call("start_recording", slow)
+        cues = [c.request("tools/call", {"name": name, "arguments": {"x": .2, "y": .4}})
+                for name in ("move_cursor", "click_cue")]
+        stop_id = c.request("tools/call", {"name": "stop_recording"})
+        replies = {r["id"]: r for r in (c.read(), c.read(), c.read())}
+        for cue_id in cues:
+            c.unpack(replies[cue_id], fail=True)
+        take = c.unpack(replies[stop_id])
+        assert take["frames"] == 1 and take["clicks"] == take["pointer_frames"] == 0, take
+
+        if close_window:
+            c.call("start_recording", {"window_id": hwnd, "fps": 1, "audio": "system"})
+            time.sleep(.3)
+            check_audio(c.call("stop_recording"))
 
         key = c.request("tools/call", {"name": "record_demo",
                         "arguments": {"window_id": hwnd, "duration": 2, "fps": 24}})
@@ -157,6 +179,21 @@ def check(binary, folder, hwnd, audio):
         assert Path(take["requested_path"]).samefile(collision)
         recovered = Path(take["path"])
         assert recovered.parent.samefile(folder) and recovered.stat().st_size == take["bytes"] > 0
+
+        if close_window:
+            # record_demo finishes on its own when the selected source disappears.
+            started = time.perf_counter()
+            key = c.request("tools/call", {"name": "record_demo", "arguments": {
+                "window_id": hwnd, "duration": 2, "fps": 1, "audio": "system"}})
+            c.rpc("ping")
+            time.sleep(.11)
+            closed = close_window()
+            reply = c.read()
+            assert reply["id"] == key
+            take = c.unpack(reply)
+            # wall_s includes startup. Allow for delivery of the close event.
+            assert take["wall_s"] - take["finalize_s"] <= closed - started + .04, take
+            check_audio(take)
     print("Verified MCP scopes, filename checks, cues, 1 fps cutoff, retry, timed take, cancellation, EOF and recovery.")
 
 
@@ -193,8 +230,14 @@ if __name__ == "__main__":
         assert reader.poll(10), "test window did not open"
         hwnd = reader.recv()
         assert hwnd and proc.is_alive()
+
+        def close_window():
+            stop.set()
+            assert reader.poll(3), "test window did not close"
+            return reader.recv()
+
         with tempfile.TemporaryDirectory(prefix="clot MCP ") as folder:
-            check(args.bin.resolve(), Path(folder), hwnd, args.audio)
+            check(args.bin.resolve(), Path(folder), hwnd, close_window if args.audio else None)
     finally:
         stop.set()
         proc.join(3)

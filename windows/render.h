@@ -21,7 +21,7 @@ class Render {
     Render(HWND window, int width, int height);
     ~Render();
     int poll();
-    bool closed() const;
+    std::shared_ptr<StopSignal> closeSignal() const;
     int width() const;
     int height() const;
     void draw(Scene &scene, void *nv12);

@@ -64,6 +64,8 @@ minutes. A fixed `--allow-window` binds an ID to its process. An
 `--allow-app` grant covers all windows matching that executable name.
 The server accepts a filename inside its local output directory only.
 Agent cues affect the movie and send no desktop input.
+The server acknowledges a cue after it submits the frame containing it.
+If recording stops first, the cue returns an error.
 
 Connect only trusted clients. A client can request microphone audio even
 for the built-in demo if Windows permits microphone access for desktop apps.
@@ -78,8 +80,8 @@ repeat the packaging and protocol checks locally.
 Use Python 3 with Tk and put ffmpeg and ffprobe on PATH for the media
 checks. The first command runs the upstream protocol tests with a Windows
 pipe reader. The others open disposable windows on an unlocked desktop.
-Add `--audio` to the last command to test early stop at 1 fps. This plays
-a quiet tone in the test window and requires WASAPI process loopback.
+Add `--audio` to the last command to test Stop and window closure at 1 fps.
+This plays a quiet tone in the test process and requires WASAPI process loopback.
 
 ```powershell
 python -B windows\tests\mcp.py --protocol

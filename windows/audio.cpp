@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "mmdevapi.lib")
@@ -190,7 +191,7 @@ struct Audio::Impl {
         }
     }
 
-    void run() {
+    void run(std::function<bool()> sourceClosed) {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(hr)) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -207,7 +208,7 @@ struct Audio::Impl {
         }
         while (count > 1) {
             DWORD n = WaitForMultipleObjects(count, events, FALSE, INFINITE) - WAIT_OBJECT_0;
-            if (n == 0 || n >= count) break;
+            if (n == 0 || n >= count || sourceClosed()) break;
             if (FAILED(drain(indices[n]))) {
                 std::lock_guard<std::mutex> lock(mutex);
                 sources[indices[n]].failed = true;
@@ -228,12 +229,12 @@ Audio::Audio(const std::wstring &mode, DWORD processId) : impl(std::make_unique<
 
 Audio::~Audio() = default;
 
-std::chrono::steady_clock::time_point Audio::start() {
+std::chrono::steady_clock::time_point Audio::start(std::function<bool()> sourceClosed) {
     impl->origin = now();
     const auto start = std::chrono::steady_clock::now();
     for (auto &source : impl->sources)
         if (source.client) check(source.client->Start(), "Cannot start audio capture");
-    impl->worker = std::thread(&Impl::run, impl.get());
+    impl->worker = std::thread(&Impl::run, impl.get(), std::move(sourceClosed));
     return start;
 }
 
