@@ -316,6 +316,7 @@ static void Tick(Recorder *r) {
     if (elapsed - t > dt) r->late++;
     r->lateBy = fmax(r->lateBy, elapsed - t);
     if (elapsed - t > 1.5) r->failure = g_strdup("Cannot maintain the requested rate. Try a lower resolution or frame rate.");
+    else if (MovieLowSpace(r->movie)) r->failure = g_strdup("Stopped early to leave disk space for finishing the recording.");
     if (r->failure) {
         r->done = true;
         return;
@@ -427,9 +428,12 @@ static char *End(Recorder *r) {
     bool recovered = false;
     MovieStats *m = MovieInfo(r->movie);
     if (!MovieFinish(r->movie, &path, &recovered)) {
-        char *answer = Problem(m->failure);
+        GString *o = g_string_new("{");
+        PutS(o, "error", m->failure);
+        if (path) PutS(o, "staging_path", path);
+        g_free(path);
         Destroy(r);
-        return answer;
+        return g_string_free(g_string_append_c(o, '}'), FALSE);
     }
     struct stat st = {0};
     g_stat(path, &st);
@@ -738,10 +742,12 @@ uint8_t clot_cli(const void *name, size_t n, const void *bytes, size_t len) {
         }
     }
     Args result = Parse(r, strlen(r));
-    Field *error = Get(&result, "error"), *warning = Get(&result, "warning"), *path = Get(&result, "path"), *enc = Get(&result, "encoder");
+    Field *error = Get(&result, "error"), *warning = Get(&result, "warning"), *path = Get(&result, "path"), *enc = Get(&result, "encoder"), *staging = Get(&result, "staging_path");
     if (json) puts(r);
-    else if (error) fprintf(stderr, "clot: %s\n", error->text);
-    else {
+    else if (error) {
+        fprintf(stderr, "clot: %s\n", error->text);
+        if (staging) fprintf(stderr, "clot: Unfinished recording files are at %s. They may not be playable.\n", staging->text);
+    } else {
         if (Get(&result, "recovered")) fprintf(stderr, "clot: requested path unavailable. Saved the recording beside it.\n");
         if (warning) fprintf(stderr, "clot: saved a partial recording. %s\n", warning->text);
         printf("✓ %s\n  %.2f s  ·  %.0f×%.0f  ·  %.2f encode fps with %s  ·  %.2f MB\n", path->text, Number(r, "duration_s"), Number(r, "width"),

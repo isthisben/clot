@@ -7,6 +7,8 @@
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 struct Movie {
@@ -21,6 +23,7 @@ struct Movie {
     char *dir, *temp, *path; // dir is private to this user and holds only temp
     int width, height, fps;
     int64_t audioAt, sent;
+    double nextSpaceCheck;
     bool header;
     // A congested disk can block a write for seconds. Packets wait in memory on
     // this queue, so the camera and the encoder never wait for the disk.
@@ -36,6 +39,21 @@ static bool Fail(Movie *m, const char *what, int rc) {
     if (rc < 0) av_strerror(rc, why, sizeof why);
     if (!m->stats.failure[0]) g_snprintf(m->stats.failure, sizeof m->stats.failure, "%s%s%s", what, rc < 0 ? ": " : "", why);
     return false;
+}
+
+static bool LowSpace(Movie *m) {
+    struct statvfs volume;
+    if (statvfs(m->dir, &volume)) return false;
+    // Allow for queued data and the next check, plus a growing MP4 index.
+    // Faststart moves the movie inside the same file, so it needs room for one index, not a second copy.
+    uint64_t available = (uint64_t)volume.f_bavail * volume.f_frsize, samples = m->sent + m->audioAt / 1024;
+    return available <= (8 << 20) + 32 * samples + __atomic_load_n(&m->queued, __ATOMIC_RELAXED);
+}
+bool MovieLowSpace(Movie *m) {
+    double now = Now();
+    if (now < m->nextSpaceCheck) return false;
+    m->nextSpaceCheck = now + .25;
+    return LowSpace(m);
 }
 
 static gpointer Write(gpointer data) {
@@ -155,6 +173,7 @@ Movie *MovieOpen(const Settings *s, const char *vendor, Audio *audio) {
         g_clear_pointer(&m->dir, g_free);
         return Fail(m, "Cannot create a private recording in that directory", 0), m;
     }
+    if (LowSpace(m)) return Fail(m, "Not enough disk space to start recording", 0), m;
     m->temp = g_build_filename(m->dir, "take.mp4", NULL);
     int fd = open(m->temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return Fail(m, "Could not write here", AVERROR(errno)), m;
@@ -321,11 +340,17 @@ bool MovieFinish(Movie *m, char **path, bool *recovered) {
     }
     Join(m);
     if (m->writeError < 0) Fail(m, "Could not write the movie", m->writeError);
-    int rc = m->header ? av_write_trailer(m->file) : 0;
+    // After a failed write, finishing would move data inside an incomplete file.
+    int rc = m->writeError < 0 ? m->writeError : m->header ? av_write_trailer(m->file) : 0;
     if (rc < 0) Fail(m, "Could not finish the movie", rc);
     if (!m->stats.written) Fail(m, "No frames were recorded", 0);
     Free(m);
     if (m->stats.failure[0]) {
+        struct stat st;
+        if (rc == AVERROR(ENOSPC) && m->stats.written && !g_stat(m->temp, &st) && st.st_size) {
+            g_clear_pointer(&m->temp, g_free);
+            *path = g_steal_pointer(&m->dir);
+        }
         Clean(m);
         return false;
     }

@@ -102,6 +102,8 @@ Movie *MovieOpen(const Settings *s, const char *vendor, Audio *audio);
 MovieStats *MovieInfo(Movie *m);
 bool MovieVideo(Movie *m, const uint8_t *nv12);
 bool MovieAudio(Movie *m, double seconds);
+bool MovieLowSpace(Movie *m);
+// If a full disk left an unfinished file, a failure sets path to its private folder.
 bool MovieFinish(Movie *m, char **path, bool *recovered);
 void MovieDiscard(Movie *m);
 const char *MovieProbe(bool hevc, const char *vendor, bool *hardware);

@@ -277,7 +277,38 @@ def pointer_stays_out(portal, folder):
     return "; ".join(seen)
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, sound_ends_with_sharing, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
+def full_disk(portal, folder):
+    """A take on a filling disk ends early and plays. One that loses its last bytes keeps what was written."""
+    small = f"{folder}/small"; os.mkdir(small)
+    def sudo(*args): return subprocess.run(["sudo", "-n", *args], capture_output=True).returncode == 0
+    if not sudo("mount", "-t", "tmpfs", "-o", "size=12m,mode=777", "none", small): return "skipped, mounting a small disk needs sudo"
+    def fill(leave):
+        v = os.statvfs(small)
+        with open(f"{small}/ballast", "wb", buffering=0) as f:
+            left = max(0, v.f_bavail * v.f_frsize - leave)
+            try:
+                while left > 0: left -= f.write(bytes(min(left, 1 << 20)))
+            except OSError: pass
+    def start(name):
+        p = subprocess.Popen([CLOT, "record", "--fps", str(FPS), "--duration", "20", "--json", "--out", f"{small}/{name}.mp4"], stdout=subprocess.PIPE, text=True)
+        time.sleep(3); assert p.poll() is None, p.communicate()[0]
+        return p
+    try:
+        p = start("early"); fill(6 << 20); early = json.loads(p.communicate(timeout=30)[0]); assert "error" not in early, early
+        frames = int(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", early["path"]],
+                                    capture_output=True, text=True, check=True).stdout)
+        refused, _ = record(small, "refused"); clean = sorted(os.listdir(small))
+        os.unlink(f"{small}/ballast"); os.unlink(early["path"])
+        p = start("lost"); fill(0); lost = json.loads(p.communicate(timeout=30)[0]); kept = lost.get("staging_path")
+        size = os.path.getsize(f"{kept}/take.mp4") if kept else 0
+    finally: sudo("umount", small)
+    line = f"early: {frames} frames, {early.get('warning')}; no room: {refused.get('error')}; suddenly full: {lost.get('error')}, {size} bytes kept"
+    assert "disk space" in early.get("warning", "") and 0 < frames == early["frames"] < 20 * FPS, line
+    assert "disk space" in refused.get("error", "") and clean == ["ballast", "early.mp4"] and lost.get("error") and size, line
+    return line
+
+
+CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, sound_ends_with_sharing, permission_is_opt_in, no_demo_is_offered, pointer_stays_out, full_disk]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []
