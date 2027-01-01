@@ -46,6 +46,12 @@ demo = cli("demo", "--blur", ".10,0,.12,.09", "--duration", "1.8",
 assert demo["clicks"] == 1 and demo["input"] == "demo"
 verify("CLI built-in window with two blur regions", demo, 108, True, motion=True, masked=both)
 
+# A covered window stops receiving frames, so the demo has to stay in front.
+with Fixture("--cover"):
+    covered = cli("demo", "--duration", "8", "--out", root / "covered.mp4")
+assert not covered.get("warning"), covered["warning"]
+verify("CLI built-in window over another app", covered, 480, True)
+
 # Larger than any CGWindowID, including when the last digit is removed.
 digits = "4294967296123"
 with Fixture("--title", digits) as numbered:

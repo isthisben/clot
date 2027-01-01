@@ -146,6 +146,7 @@ clot demo --out forma.mp4
 The last command opens a small kinetic design tool, changes the geometry and
 ink, and expands the preview. It records that real AppKit window for ten seconds
 through the same capture pipeline. The scripted clicks stay inside the demo.
+Its window stays in front of other apps until the take ends.
 
 | Option | Behavior |
 | --- | --- |
