@@ -12,11 +12,24 @@ static void Box(NSRect r, double radius, NSColor *color) {
     [color setFill];
     [[NSBezierPath bezierPathWithRoundedRect:r xRadius:radius yRadius:radius] fill];
 }
+// AppKit can briefly return nil for a system font during a take, although it is
+// nonnull by contract. Look each one up once and keep it.
+static NSFont *Font(double size, double weight, BOOL mono) {
+    static NSMutableDictionary<NSArray *, NSFont *> *fonts;
+    if (!fonts) fonts = [NSMutableDictionary dictionary];
+    NSArray *key = @[ @(size), @(weight), @(mono) ];
+    NSFont *font = fonts[key];
+    if (font) return font;
+    font = mono ? [NSFont monospacedSystemFontOfSize:size weight:weight]
+                : [NSFont systemFontOfSize:size weight:weight];
+    if (font) fonts[key] = font;
+    return font;
+}
 static void Type(NSString *s, double x, double y, double size, double weight, NSColor *ink, BOOL mono) {
-    NSFont *font = mono ? [NSFont monospacedSystemFontOfSize:size weight:weight]
-                        : [NSFont systemFontOfSize:size weight:weight];
-    [s drawAtPoint:NSMakePoint(x, y)
-        withAttributes:@{NSFontAttributeName : font, NSForegroundColorAttributeName : ink}];
+    NSMutableDictionary *style = [@{NSForegroundColorAttributeName : ink} mutableCopy];
+    // Without a font AppKit draws its default one. That beats losing the take.
+    style[NSFontAttributeName] = Font(size, weight, mono);
+    [s drawAtPoint:NSMakePoint(x, y) withAttributes:style];
 }
 static void Line(double x, double y, double u, double v, double width, NSColor *color) {
     NSBezierPath *path = [NSBezierPath bezierPath];
