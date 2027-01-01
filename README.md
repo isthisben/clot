@@ -225,8 +225,8 @@ warning with the playable portion when possible. Recordings stay local and defau
 ### Saving a recording
 
 On macOS, closing the terminal or losing an SSH session normally sends
-`SIGHUP`. Like Ctrl-C, it tells `clot record` and `clot demo` to finish the
-MP4. A process started with `nohup` keeps ignoring that signal. A force
+`SIGHUP`. Like Ctrl-C, it tells `clot record`, `clot demo` and `clot mcp` to
+finish the MP4. A process started with `nohup` keeps ignoring that signal. A force
 quit or power loss can still leave an unusable file.
 
 If another process claims the filename mid-take, clot keeps

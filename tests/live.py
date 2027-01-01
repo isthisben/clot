@@ -179,6 +179,16 @@ with Fixture() as window:
     checks["EOF cleanup"] = inspect(root / "disconnect.mp4")
     print("ok • MCP client disconnect", flush=True)
 
+    # Closing the agent's terminal can signal the server before it closes stdin.
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        with Client("--output-dir", root, "--allow-window", str(window.wid)) as c:
+            c.call("start_recording", dict(window_id=window.wid, out="mcp-hangup.mp4"))
+            time.sleep(.5)
+            c.p.send_signal(signal.SIGHUP)
+            assert c.p.wait(timeout=10) == 0
+        checks["MCP SIGHUP"] = inspect(root / "mcp-hangup.mp4")
+        print("ok • MCP SIGHUP finalization", flush=True)
+
     with Client("--output-dir", root, "--allow-app", rows[0]["app"]) as c:
         approved = c.call("list_windows")["windows"]
         assert any(w["window_id"] == window.wid for w in approved)
