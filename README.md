@@ -236,10 +236,10 @@ If the destination becomes read-only, the verified movie can remain in its
 private staging folder. Paste the reported path into Finder’s **Go to Folder**
 dialog to open it.
 
-On macOS, clot checks free space before and during a take. It can stop
-early with a warning to leave room to finish a playable file. The MP4
-index goes at the end so saving doesn't need a second full copy. A player
-may need to download the whole file before playback starts.
+On macOS and Linux, clot checks free space before and during a take. It can
+stop early with a warning to leave room to finish a playable file. On macOS
+the MP4 index goes at the end so saving doesn't need a second full copy. A
+player may need to download the whole file before playback starts.
 
 If the volume fills suddenly, the writer can still fail. When a nonempty
 unfinished movie survives, clot prints its directory and includes it as
