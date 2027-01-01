@@ -365,10 +365,6 @@ static int Human(NSString *op, NSDictionary *args) {
     if (listing)
         r = List(NO, NO);
     else {
-        // Finish a take on terminal disconnect, but respect nohup's inherited SIG_IGN.
-        struct sigaction hup;
-        if (sigaction(SIGHUP, NULL, &hup) == 0 && hup.sa_handler == SIG_DFL)
-            signal(SIGHUP, Interrupt);
         r = Start(args, NO, [op isEqual:@"demo"]);
         if (active) {
             if (!json)
@@ -413,6 +409,10 @@ uint8_t clot_cli(const void *name, size_t n, const void *bytes, size_t len) {
         signal(SIGINT, Interrupt);
         signal(SIGTERM, Interrupt);
         signal(SIGPIPE, SIG_IGN);
+        // Finish a take on terminal disconnect, but respect nohup's inherited SIG_IGN.
+        struct sigaction hup;
+        if (sigaction(SIGHUP, NULL, &hup) == 0 && hup.sa_handler == SIG_DFL)
+            signal(SIGHUP, Interrupt);
         NSString *op = [[NSString alloc] initWithBytes:name length:n encoding:NSUTF8StringEncoding];
         NSDictionary *args = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:len]
                                                              options:0
