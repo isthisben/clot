@@ -42,6 +42,9 @@ int main(int argc, const char **argv) {
                 if (NSWidth(overlap) > 4 || NSHeight(overlap) > 4) return 4;
             }
             [w orderFrontRegardless];
+        } else if (argc == 2 && !strcmp(argv[1], "--cover")) {
+            // Hide the built-in demo, which opens at the same position.
+            [w orderFrontRegardless];
         } else {
             [w orderBack:nil];
         }
@@ -50,7 +53,7 @@ int main(int argc, const char **argv) {
         // An optional low-level signal belongs to this window's process.
         // Leave the system volume and device settings alone.
         AVAudioPlayer *player = nil;
-        if (argc == 2 && !benchmark) {
+        if (argc == 2 && strncmp(argv[1], "--", 2)) {
             player = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:@(argv[1])]
                                                             error:NULL];
             player.numberOfLoops = -1;

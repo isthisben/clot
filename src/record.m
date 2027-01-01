@@ -137,7 +137,9 @@
         _window.contentView = _studio;
         _studio.wantsLayer = YES;
         [_studio advance:0];
-        [_window orderBack:nil];
+        // macOS stops delivering frames once a window is completely covered.
+        _window.level = NSFloatingWindowLevel;
+        [_window orderFrontRegardless];
         [_window display];
         [CATransaction flush];
         Pump(.075);
