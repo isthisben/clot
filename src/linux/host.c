@@ -726,6 +726,9 @@ uint8_t clot_cli(const void *name, size_t n, const void *bytes, size_t len) {
     if (!strcmp(op, "windows")) r = Problem("Wayland does not let apps list windows. Run clot record and choose one in the dialog.");
     else if (!strcmp(op, "demo")) r = Problem(NoDemo);
     else {
+        // Finish a take on terminal disconnect, but respect nohup's inherited SIG_IGN.
+        struct sigaction hup;
+        if (!sigaction(SIGHUP, NULL, &hup) && hup.sa_handler == SIG_DFL) sigaction(SIGHUP, &stop, NULL);
         r = Start(&a, false, false);
         if (active) {
             if (!json) fprintf(stderr, "● Recording %d×%d at %d fps  ·  Ctrl-C to finish\n", active->s.width, active->s.height, active->s.fps);

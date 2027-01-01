@@ -6,7 +6,7 @@ and a steady tone. Run it on a bus of its own, so it never meets a real portal:
     dbus-run-session -- /usr/bin/python3 tests/contract.py [case ...]
 
 Needs python3-gi, GStreamer's PipeWire plugin, wireplumber and ffmpeg."""
-import json, os, socket, stat, struct, subprocess, sys, tempfile, threading, time, wave
+import json, os, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time, wave
 import math
 import gi
 gi.require_version("Gio", "2.0")
@@ -129,6 +129,29 @@ def late_collision(portal, folder):
     line = f"recovered: {r.get('recovered')}, take {mode:04o} with {frames} frames, other file intact: {len(kept) == 14}, files: {len(os.listdir(folder))}"
     assert r.get("recovered") and kept == b"someone else's" and mode == 0o600 and frames == r["frames"] and len(os.listdir(folder)) == 2, line
     return line
+
+
+def hangup_saves(portal, folder):
+    """Closing the terminal finishes a take like Ctrl-C does, and nohup still protects one."""
+    seen = []
+    for name, ignored in (("hangup", False), ("nohup", True)):
+        handler = signal.SIG_IGN if ignored else signal.SIG_DFL
+        p = subprocess.Popen([CLOT, "record", "--fps", str(FPS), "--json", "--out", f"{folder}/{name}.mp4"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, preexec_fn=lambda: signal.signal(signal.SIGHUP, handler))
+        try:
+            until = time.time() + 15
+            while not any(n.startswith(".clot.") for n in os.listdir(folder)) and time.time() < until: time.sleep(.05)
+            time.sleep(1.5); p.send_signal(signal.SIGHUP)
+            if ignored: time.sleep(.5); assert p.poll() is None, "nohup was not respected"; p.send_signal(signal.SIGTERM)
+            out, err = p.communicate(timeout=15)
+        finally:
+            if p.poll() is None: p.kill(); p.wait()
+        assert p.returncode == 0, f"{name}: exit {p.returncode}, left behind {sorted(os.listdir(folder))} {err}"
+        r = json.loads(out); probe = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", r["path"]],
+                                                    capture_output=True, text=True, check=True)
+        assert int(probe.stdout) == r["frames"] > 0; seen.append(f"{name}: saved {r['frames']} frames")
+    assert sorted(os.listdir(folder)) == ["hangup.mp4", "nohup.mp4"], os.listdir(folder)
+    return "; ".join(seen)
 
 
 def overlapping_requests(portal, folder):
@@ -277,7 +300,7 @@ def pointer_stays_out(portal, folder):
     return "; ".join(seen)
 
 
-CASES = [private_files, late_collision, overlapping_requests, cancelled_requests, sound_at_low_rates, sound_ends_with_sharing, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
+CASES = [private_files, late_collision, hangup_saves, overlapping_requests, cancelled_requests, sound_at_low_rates, sound_ends_with_sharing, permission_is_opt_in, no_demo_is_offered, pointer_stays_out]
 
 if __name__ == "__main__":
     space = tempfile.TemporaryDirectory(prefix="clot-contract-", ignore_cleanup_errors=True); home, children = space.name, []
